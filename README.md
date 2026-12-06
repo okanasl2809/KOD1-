@@ -12,3 +12,4 @@
 1. TradingView → Pine Editor → dosya içeriğini yapıştır → *Add to chart*.
 2. Strateji sonuçları için **Strategy Tester** sekmesi.
 3. Alarm: Alarm oluştur → Koşul olarak göstergeyi/stratejiyi seç → **"Any alert() function call"**.
+| `mtf_smc_analiz_sistemi.pine` | Gösterge | 4H yön → 1H likidite (EQH/EQL, OB, FVG) → 15m BOS/ChoCH → 5m tetik + haber filtresi. Kontrol listesi tablosu, giriş/SL/TP çizimi, alarmlar. Rehber: `MTF_SMC_REHBER.md` |
