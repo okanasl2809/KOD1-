@@ -68,3 +68,6 @@ Kurulum skoru /6: yön, süpürme, POI teması, Discount/Premium, 15m onay, teti
 - [BLS CPI takvimi](https://www.bls.gov/schedule/news_release/cpi.htm)
 - [BLS Employment Situation takvimi](https://www.bls.gov/schedule/news_release/empsit.htm)
 - [FXStreet: Altının NFP sürprizlerine tepkisi](https://www.fxstreet.com/analysis/us-june-nonfarm-payrolls-preview-analyzing-gold-price-reaction-to-nfp-surprises-202307061107)
+
+## 7. Backtest (strateji sürümü)
+`mtf_smc_strateji.pine` göstergeyle aynı kuralları işletir. Strategy Tester'da şunlara bak: işlem sayısı (en az 100 olmadan sonuca güvenme), profit factor, maksimum düşüş, ve sonuçların farklı aylarda tutarlı olup olmadığı. Komisyon %0.02 ve 2 tick kayma varsayılır; kendi brokerına göre değiştir. TradingView'in kendi geçmiş veri sınırı (özellikle 5m) test süresini kısıtlar. Sonuçlar gelecek için garanti değildir.

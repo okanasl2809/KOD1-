@@ -1,0 +1,623 @@
+//@version=6
+// ============================================================================
+//  MTF SMC STRATEJİ (backtest sürümü)  —  4H Yön → 1H Likidite → 15m Yapı → 5m Tetik
+//  + Haber (NFP / CPI / FOMC / Jobless) filtresi ve Dolar-Altın yön tablosu
+//
+//  Mantık (görsellerdeki "Time Frame Combo" + "How to Analysis"):
+//    4H  : Yön (HH-HL / LH-LL), Arz-Talep (OB/FVG), Premium-Discount
+//    1H  : Likidite (EQH/EQL, swing high/low), OB, FVG  → süpürme (sweep) aranır
+//    15m : Süpürmeden SONRA BOS / ChoCH  → onay
+//    5m  : Grafik zaman dilimi, BOS/ChoCH tetik → giriş, stop süpürme ucunun ötesi
+//
+//  GRAFİĞİ 5 DAKİKAYA koy. (1m-5m arası çalışır; 15m ve üstünde uyarı verir.)
+//  Tüm üst zaman dilimi verisi lookahead_on + [1] ile alınır → GERİYE DÖNÜK
+//  DEĞİŞMEZ (repaint yok); HTF sinyalleri o mum kapandıktan sonra görünür.
+//  Bu bir karar DESTEK aracıdır, yatırım tavsiyesi değildir. Önce demo/replay.
+// ============================================================================
+strategy("MTF SMC Strateji (4H→1H→15m→5m)", shorttitle="MTF-SMC S", overlay=true,
+     initial_capital=10000, currency=currency.NONE, pyramiding=0,
+     commission_type=strategy.commission.percent, commission_value=0.02, slippage=2,
+     max_boxes_count=100, max_lines_count=200, max_labels_count=200)
+
+// ============================== GİRDİLER ====================================
+grpTF = "Zaman Dilimleri"
+tf4   = input.timeframe("240", "Yön TF (4H)",        group=grpTF)
+tf1   = input.timeframe("60",  "Likidite TF (1H)",   group=grpTF)
+tf15  = input.timeframe("15",  "Yapı TF (15m)",      group=grpTF)
+
+grpS = "Yapı / Likidite Tanımları"
+len4   = input.int(3, "4H swing pivot uzunluğu", minval=1, group=grpS)
+len1   = input.int(3, "1H swing pivot uzunluğu", minval=1, group=grpS)
+len15  = input.int(3, "15m swing pivot uzunluğu", minval=1, group=grpS)
+lenL   = input.int(2, "Tetik TF (grafik) pivot uzunluğu", minval=1, group=grpS)
+eqTol  = input.float(0.15, "EQH/EQL eşitlik toleransı (ATR katı)", minval=0.01, step=0.05, group=grpS,
+     tooltip="İki swing seviyesi arasındaki fark bu kadar ATR'den küçükse 'eşit tepe/dip' sayılır. Altın için 0.10-0.20 iyi çalışır.")
+fvgMin = input.float(0.10, "FVG min boyut (ATR katı)", minval=0, step=0.05, group=grpS,
+     tooltip="Bundan küçük boşluklar gürültü sayılır.")
+dispM  = input.float(1.0, "OB itki mumu min gövde (ATR katı)", minval=0.1, step=0.1, group=grpS,
+     tooltip="Order Block'tan sonra gelen güçlü (displacement) mumun gövdesi en az bu kadar ATR olmalı.")
+obLook = input.int(10, "OB yapı kırılımı bakış (bar)", minval=3, group=grpS,
+     tooltip="İtki mumu son N barın en yükseğini/en düşüğünü kapanışla kırmalı; kırmayan mum OB sayılmaz.")
+
+grpW = "Zamanlama Pencereleri"
+sweepWin = input.int(72, "Süpürme geçerlilik süresi (grafik barı)", minval=5, group=grpW,
+     tooltip="5m grafikte 72 bar = 6 saat. Süpürmeden sonra bu süre içinde onay+tetik gelmezse kurulum bayatlar.")
+poiWin   = input.int(48, "POI (OB/FVG) teması geçerlilik (bar)", minval=1, group=grpW)
+confWin  = input.int(16, "15m onay geçerlilik (15m bar)", minval=1, group=grpW)
+trigWin  = input.int(6,  "5m tetik geçerlilik (bar)", minval=1, group=grpW)
+
+grpF = "Sinyal Filtreleri"
+onlyHtf    = input.bool(true,  "Sadece 4H yönünde işlem", group=grpF)
+reqPoi     = input.bool(false, "1H/4H OB-FVG temasını zorunlu kıl", group=grpF)
+reqDisc    = input.bool(false, "Long sadece Discount'ta, Short sadece Premium'da", group=grpF,
+     tooltip="4H swing aralığının %50'sinin (denge) altı = Discount, üstü = Premium.")
+strictChoch = input.bool(false, "15m onayı sadece ChoCH olsun (BOS kabul etme)", group=grpF)
+useSess    = input.bool(false, "Sadece London/NY seansı", group=grpF)
+sessLon    = input.session("0200-0500", "London (New York saati)", group=grpF)
+sessNy     = input.session("0700-1000", "New York (New York saati)", group=grpF)
+maxSlAtr   = input.float(2.5, "Maks. stop mesafesi (1H ATR katı, 0=kapalı)", minval=0, step=0.25, group=grpF,
+     tooltip="Stop çok genişse (süpürme çok derin) işlem atlanır; R/R bozulur.")
+
+grpR = "Risk / Hedef"
+slBuf = input.float(0.3, "Stop tamponu (grafik ATR katı)", minval=0, step=0.1, group=grpR)
+rr    = input.float(3.0, "TP2 (R katı)", minval=1, step=0.5, group=grpR)
+showLvls = input.bool(true, "Giriş/SL/TP çizgilerini çiz", group=grpR)
+
+grpN = "Haber Filtresi"
+useNews   = input.bool(true, "Haber penceresinde sinyal verme", group=grpN)
+newsPre   = input.int(15, "Haberden ÖNCE (dk)", minval=0, group=grpN)
+newsPost  = input.int(15, "Haberden SONRA (dk)", minval=0, group=grpN)
+useJobless = input.bool(true, "Haftalık Jobless Claims (Perşembe 08:30 ET) otomatik", group=grpN)
+dispTz    = input.string("Europe/Istanbul", "Gösterim saat dilimi", group=grpN)
+e1t = input.time(timestamp("09 Dec 2026 19:00 +0000"), "Haber 1 (FOMC 9 Ara 14:00 ET)", group=grpN)
+e1n = input.string("FOMC", "Haber 1 adı", group=grpN)
+e2t = input.time(timestamp("10 Dec 2026 13:30 +0000"), "Haber 2 (CPI 10 Ara 08:30 ET)", group=grpN)
+e2n = input.string("CPI", "Haber 2 adı", group=grpN)
+e3t = input.time(timestamp("08 Jan 2027 13:30 +0000"), "Haber 3 (NFP 8 Oca 08:30 ET)", group=grpN)
+e3n = input.string("NFP", "Haber 3 adı", group=grpN)
+e4t = input.time(timestamp("13 Jan 2027 13:30 +0000"), "Haber 4 (CPI 13 Oca 08:30 ET)", group=grpN)
+e4n = input.string("CPI", "Haber 4 adı", group=grpN)
+e5t = input.time(0, "Haber 5 (boş = kapalı)", group=grpN)
+e5n = input.string("Haber 5", "Haber 5 adı", group=grpN)
+e6t = input.time(0, "Haber 6 (boş = kapalı)", group=grpN)
+e6n = input.string("Haber 6", "Haber 6 adı", group=grpN)
+
+grpB = "Haber Sonucu → Yön (elle gir)"
+optNone = "Yok"
+optUp   = "USD↑ (Altın↓)"
+optDn   = "USD↓ (Altın↑)"
+bNfp  = input.string(optNone, "NFP sonucu",   options=[optNone, optUp, optDn], group=grpB,
+     tooltip="Beklentiden fazla iş = USD↑. Az iş = USD↓.")
+bCpi  = input.string(optNone, "CPI sonucu",   options=[optNone, optUp, optDn], group=grpB,
+     tooltip="Beklentiden yüksek enflasyon = USD↑ (faiz beklentisi artar). Düşük = USD↓.")
+bFomc = input.string(optNone, "FOMC sonucu",  options=[optNone, optUp, optDn], group=grpB,
+     tooltip="Faiz artışı / şahin ton = USD↑. Faiz indirimi / güvercin ton = USD↓.")
+bJob  = input.string(optNone, "Jobless sonucu", options=[optNone, optUp, optDn], group=grpB,
+     tooltip="DİKKAT ters: İşsizlik başvurusu beklentiden YÜKSEK = USD↓. Düşük = USD↑.")
+
+grpD = "Görünüm"
+showZones  = input.bool(true, "OB / FVG kutularını göster", group=grpD)
+showLvlPl  = input.bool(true, "Likidite / swing seviyelerini göster", group=grpD)
+showStruct = input.bool(true, "Grafik TF BOS/ChoCH etiketleri", group=grpD)
+showTbl    = input.bool(true, "Kontrol listesi tablosu", group=grpD)
+showCheat  = input.bool(true, "Haber → Dolar/Altın tablosu", group=grpD)
+
+// ============================== FONKSİYONLAR ================================
+// Piyasa yapısı: pivotlar, BOS/ChoCH, EQH/EQL. Tüm hesap bar kapanışına göre.
+// ev: +1 BOS yukarı, +2 ChoCH yukarı, -1 BOS aşağı, -2 ChoCH aşağı
+f_struct(int len, float tolMult, int atrLen) =>
+    float a  = ta.atr(atrLen)
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    int pT   = time[len]
+    var float sh = na
+    var float sw = na
+    var int shT  = na
+    var int swT  = na
+    var bool shBr = false
+    var bool swBr = false
+    var int trend = 0
+    var int ev    = 0
+    var int evT   = na
+    var float eqh = na
+    var float eql = na
+    if not na(ph)
+        if not na(sh) and math.abs(ph - sh) <= a * tolMult
+            eqh := math.max(ph, sh)
+        sh := ph
+        shT := pT
+        shBr := false
+    if not na(pl)
+        if not na(sw) and math.abs(pl - sw) <= a * tolMult
+            eql := math.min(pl, sw)
+        sw := pl
+        swT := pT
+        swBr := false
+    int e = 0
+    if not na(sh) and not shBr and close > sh
+        shBr := true
+        e := trend == -1 ? 2 : 1
+        trend := 1
+    if not na(sw) and not swBr and close < sw
+        swBr := true
+        e := trend == 1 ? -2 : -1
+        trend := -1
+    if e != 0
+        ev := e
+        evT := time
+    // kapanışla kırılan eşit seviye artık likidite değil (kırılım)
+    if not na(eqh) and close > eqh
+        eqh := na
+    if not na(eql) and close < eql
+        eql := na
+    [trend, sh, sw, shT, swT, ev, evT, eqh, eql, a]
+
+// Repaint'siz sürüm: bir önceki KAPANMIŞ HTF mumunun durumu
+f_struct_prev(int len, float tol, int atrL) =>
+    [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9] = f_struct(len, tol, atrL)
+    [p0[1], p1[1], p2[1], p3[1], p4[1], p5[1], p6[1], p7[1], p8[1], p9[1]]
+
+// OB + FVG bölgeleri (en son geçerli olan; kapanışla delinince silinir)
+f_zones(float dMult, float gMult, int atrLen, int look) =>
+    float a  = ta.atr(atrLen)
+    float hh = ta.highest(high, look)[1]
+    float ll = ta.lowest(low, look)[1]
+    float body = math.abs(close - open)
+    bool bFvg = low > high[2] and (low - high[2]) >= a * gMult and close[1] > open[1]
+    bool sFvg = high < low[2] and (low[2] - high) >= a * gMult and close[1] < open[1]
+    bool bOb  = close[1] < open[1] and close > open and body >= a * dMult and close > high[1] and close > hh
+    bool sOb  = close[1] > open[1] and close < open and body >= a * dMult and close < low[1] and close < ll
+    var float bfT = na
+    var float bfB = na
+    var int   bfM = na
+    var float sfT = na
+    var float sfB = na
+    var int   sfM = na
+    var float boT = na
+    var float boB = na
+    var int   boM = na
+    var float soT = na
+    var float soB = na
+    var int   soM = na
+    if bFvg
+        bfT := low
+        bfB := high[2]
+        bfM := time[2]
+    if sFvg
+        sfT := low[2]
+        sfB := high
+        sfM := time[2]
+    if bOb
+        boT := high[1]
+        boB := low[1]
+        boM := time[1]
+    if sOb
+        soT := high[1]
+        soB := low[1]
+        soM := time[1]
+    if not na(bfB) and close < bfB
+        bfT := na
+        bfB := na
+        bfM := na
+    if not na(sfT) and close > sfT
+        sfT := na
+        sfB := na
+        sfM := na
+    if not na(boB) and close < boB
+        boT := na
+        boB := na
+        boM := na
+    if not na(soT) and close > soT
+        soT := na
+        soB := na
+        soM := na
+    [bfT, bfB, bfM, sfT, sfB, sfM, boT, boB, boM, soT, soB, soM]
+
+f_zones_prev(float dMult, float gMult, int atrLen, int look) =>
+    [z0, z1, z2, z3, z4, z5, z6, z7, z8, z9, z10, z11] = f_zones(dMult, gMult, atrLen, look)
+    [z0[1], z1[1], z2[1], z3[1], z4[1], z5[1], z6[1], z7[1], z8[1], z9[1], z10[1], z11[1]]
+
+f_sweepLow(float lvl) =>
+    not na(lvl) and low < lvl and close > lvl
+
+f_sweepHigh(float lvl) =>
+    not na(lvl) and high > lvl and close < lvl
+
+f_touch(float top, float bot) =>
+    not na(top) and not na(bot) and low <= top and high >= bot
+
+f_nearAbove(float p, float a, float b, float c) =>
+    float r = na
+    if not na(a) and a > p
+        r := a
+    if not na(b) and b > p and (na(r) or b < r)
+        r := b
+    if not na(c) and c > p and (na(r) or c < r)
+        r := c
+    r
+
+f_nearBelow(float p, float a, float b, float c) =>
+    float r = na
+    if not na(a) and a < p
+        r := a
+    if not na(b) and b < p and (na(r) or b > r)
+        r := b
+    if not na(c) and c < p and (na(r) or c > r)
+        r := c
+    r
+
+f_box(box b, float top, float bot, int t, color c, string txt) =>
+    box r = b
+    if na(top) or na(bot)
+        if not na(b)
+            box.delete(b)
+        r := na
+    else if na(b) or box.get_left(b) != t or box.get_top(b) != top
+        if not na(b)
+            box.delete(b)
+        r := box.new(left=t, top=top, right=time, bottom=bot, xloc=xloc.bar_time, extend=extend.right,
+             bgcolor=c, border_color=color.new(c, 30), text=txt, text_size=size.tiny,
+             text_color=color.new(color.white, 10), text_halign=text.align_right)
+    r
+
+f_evTxt(int e) =>
+    e == 2 ? "ChoCH ▲" : e == 1 ? "BOS ▲" : e == -2 ? "ChoCH ▼" : e == -1 ? "BOS ▼" : "—"
+
+f_ago(int t) =>
+    float m = na(t) ? na : (time - t) / 60000.0
+    na(m) ? "-" : m < 120 ? str.tostring(math.round(m)) + " dk önce" : str.tostring(m / 60.0, "#.#") + " sa önce"
+
+f_nb(string s) =>
+    s == optUp ? 1 : s == optDn ? -1 : 0
+
+f_cell(table t, int r, string k, string v, color c) =>
+    table.cell(t, 0, r, k, text_color=color.white, text_halign=text.align_left,
+         bgcolor=color.new(color.black, 15), text_size=size.small)
+    table.cell(t, 1, r, v, text_color=color.white, text_halign=text.align_left,
+         bgcolor=c, text_size=size.small)
+
+// ============================== VERİ ========================================
+[t4, sh4, sl4, shT4, slT4, ev4, evT4, eqh4, eql4, a4] =
+     request.security(syminfo.tickerid, tf4, f_struct_prev(len4, eqTol, 14), lookahead=barmerge.lookahead_on)
+[t1, sh1, sl1, shT1, slT1, ev1, evT1, eqh1, eql1, a1] =
+     request.security(syminfo.tickerid, tf1, f_struct_prev(len1, eqTol, 14), lookahead=barmerge.lookahead_on)
+[t15, sh15, sl15, shT15, slT15, ev15, evT15, eqh15, eql15, a15] =
+     request.security(syminfo.tickerid, tf15, f_struct_prev(len15, eqTol, 14), lookahead=barmerge.lookahead_on)
+
+[bfT4, bfB4, bfM4, sfT4, sfB4, sfM4, boT4, boB4, boM4, soT4, soB4, soM4] =
+     request.security(syminfo.tickerid, tf4, f_zones_prev(dispM, fvgMin, 14, obLook), lookahead=barmerge.lookahead_on)
+[bfT1, bfB1, bfM1, sfT1, sfB1, sfM1, boT1, boB1, boM1, soT1, soB1, soM1] =
+     request.security(syminfo.tickerid, tf1, f_zones_prev(dispM, fvgMin, 14, obLook), lookahead=barmerge.lookahead_on)
+
+// Tetik katmanı = grafik zaman dilimi
+[t5, sh5, sl5, shT5, slT5, ev5, evT5, eqh5, eql5, a5] = f_struct(lenL, eqTol, 14)
+
+chartMs = timeframe.in_seconds() * 1000
+ms15    = timeframe.in_seconds(tf15) * 1000
+ltfOk   = timeframe.in_seconds() <= timeframe.in_seconds(tf15) / 3
+
+// ============================== LİKİDİTE SÜPÜRME ============================
+// 1H (ve 4H) seviyeleri grafik TF'de süpürülür: fitil ötesine geçip kapanış geri içeride
+var float lastSwL = 0.0
+var float lastSwH = 0.0
+var int   swLT = na
+var int   swHT = na
+var float swLExt = na
+var float swHExt = na
+var string swLKind = ""
+var string swHKind = ""
+
+float lvlL = na
+string kindL = ""
+if f_sweepLow(eql1) and eql1 != lastSwL
+    lvlL := eql1
+    kindL := "1H EQL"
+else if f_sweepLow(sl1) and sl1 != lastSwL
+    lvlL := sl1
+    kindL := "1H Swing Low"
+else if f_sweepLow(sl4) and sl4 != lastSwL
+    lvlL := sl4
+    kindL := "4H Swing Low"
+
+float lvlH = na
+string kindH = ""
+if f_sweepHigh(eqh1) and eqh1 != lastSwH
+    lvlH := eqh1
+    kindH := "1H EQH"
+else if f_sweepHigh(sh1) and sh1 != lastSwH
+    lvlH := sh1
+    kindH := "1H Swing High"
+else if f_sweepHigh(sh4) and sh4 != lastSwH
+    lvlH := sh4
+    kindH := "4H Swing High"
+
+bool swLEvt = not na(lvlL)
+bool swHEvt = not na(lvlH)
+
+if swLEvt
+    lastSwL := lvlL
+    swLT := time
+    swLExt := low
+    swLKind := kindL
+else if not na(swLExt) and not na(swLT) and time - swLT <= sweepWin * chartMs
+    swLExt := math.min(swLExt, low)
+
+if swHEvt
+    lastSwH := lvlH
+    swHT := time
+    swHExt := high
+    swHKind := kindH
+else if not na(swHExt) and not na(swHT) and time - swHT <= sweepWin * chartMs
+    swHExt := math.max(swHExt, high)
+
+int bsSwL = ta.barssince(swLEvt)
+int bsSwH = ta.barssince(swHEvt)
+
+// POI teması (1H + 4H OB/FVG)
+bool poiBullNow = f_touch(boT1, boB1) or f_touch(bfT1, bfB1) or f_touch(boT4, boB4) or f_touch(bfT4, bfB4)
+bool poiBearNow = f_touch(soT1, soB1) or f_touch(sfT1, sfB1) or f_touch(soT4, soB4) or f_touch(sfT4, sfB4)
+int bsPoiBull = ta.barssince(poiBullNow)
+int bsPoiBear = ta.barssince(poiBearNow)
+
+// ============================== SEANS & HABER ===============================
+bool inSess = not useSess or not na(time(timeframe.period, sessLon, "America/New_York"))
+     or not na(time(timeframe.period, sessNy, "America/New_York"))
+
+var evTimes = array.from(e1t, e2t, e3t, e4t, e5t, e6t)
+var evNames = array.from(e1n, e2n, e3n, e4n, e5n, e6n)
+
+bool manualBlock = false
+for i = 0 to array.size(evTimes) - 1
+    int ts = array.get(evTimes, i)
+    if ts > 0 and time >= ts - newsPre * 60000 and time <= ts + newsPost * 60000
+        manualBlock := true
+
+int etMin = hour(time, "America/New_York") * 60 + minute(time, "America/New_York")
+bool jobBlock = useJobless and dayofweek(time, "America/New_York") == dayofweek.thursday
+     and etMin >= 510 - newsPre and etMin <= 510 + newsPost
+bool newsBlock = useNews and (manualBlock or jobBlock)
+
+bgcolor(newsBlock ? color.new(color.orange, 85) : na, title="Haber penceresi")
+
+// Haber sonucu → sembol yönü
+int netUsd = f_nb(bNfp) + f_nb(bCpi) + f_nb(bFomc) + f_nb(bJob)
+string tk = syminfo.ticker
+int symSign = str.contains(tk, "XAU") or str.contains(tk, "GOLD") ? -1 : tk == "DXY" ? 1 : str.startswith(tk, "USD") ? 1 : str.endswith(tk, "USD") ? -1 : 0
+int symNews = netUsd * symSign
+
+// ============================== SİNYAL MANTIĞI ==============================
+// --- LONG ---
+bool biasL  = onlyHtf ? t4 == 1 : t4 != -1
+bool sweepL = not na(bsSwL) and bsSwL <= sweepWin
+bool poiL   = not na(bsPoiBull) and bsPoiBull <= poiWin
+float eq4   = (sh4 + sl4) / 2
+bool discL  = not na(eq4) and close < eq4
+bool c15L   = (ev15 == 2 or (not strictChoch and ev15 == 1)) and not na(evT15) and time - evT15 <= confWin * ms15
+     and not na(swLT) and evT15 + ms15 > swLT
+bool trigL  = ev5 > 0 and not na(evT5) and time - evT5 <= trigWin * chartMs and not na(swLT) and evT5 >= swLT
+float slL   = swLExt - slBuf * a5
+bool slOkL  = maxSlAtr <= 0 or na(a1) or na(slL) or (close - slL) <= maxSlAtr * a1
+
+bool readyL = biasL and sweepL and c15L and trigL and slOkL and (not reqPoi or poiL) and (not reqDisc or discL)
+     and inSess and not newsBlock and ltfOk
+
+// --- SHORT ---
+bool biasS  = onlyHtf ? t4 == -1 : t4 != 1
+bool sweepS = not na(bsSwH) and bsSwH <= sweepWin
+bool poiS   = not na(bsPoiBear) and bsPoiBear <= poiWin
+bool discS  = not na(eq4) and close > eq4
+bool c15S   = (ev15 == -2 or (not strictChoch and ev15 == -1)) and not na(evT15) and time - evT15 <= confWin * ms15
+     and not na(swHT) and evT15 + ms15 > swHT
+bool trigS  = ev5 < 0 and not na(evT5) and time - evT5 <= trigWin * chartMs and not na(swHT) and evT5 >= swHT
+float slS   = swHExt + slBuf * a5
+bool slOkS  = maxSlAtr <= 0 or na(a1) or na(slS) or (slS - close) <= maxSlAtr * a1
+
+bool readyS = biasS and sweepS and c15S and trigS and slOkS and (not reqPoi or poiS) and (not reqDisc or discS)
+     and inSess and not newsBlock and ltfOk
+
+var int lastSigSwL = 0
+var int lastSigSwH = 0
+bool sigL = readyL and not readyL[1] and barstate.isconfirmed and nz(swLT) != lastSigSwL
+bool sigS = readyS and not readyS[1] and barstate.isconfirmed and nz(swHT) != lastSigSwH
+if sigL
+    lastSigSwL := nz(swLT)
+if sigS
+    lastSigSwH := nz(swHT)
+
+int scoreL = (biasL ? 1 : 0) + (sweepL ? 1 : 0) + (poiL ? 1 : 0) + (discL ? 1 : 0) + (c15L ? 1 : 0) + (trigL ? 1 : 0)
+int scoreS = (biasS ? 1 : 0) + (sweepS ? 1 : 0) + (poiS ? 1 : 0) + (discS ? 1 : 0) + (c15S ? 1 : 0) + (trigS ? 1 : 0)
+
+// ============================== ÇİZİMLER ====================================
+plot(showLvlPl ? sh4 : na, "4H Swing High", color=color.new(color.orange, 20), linewidth=2, style=plot.style_linebr)
+plot(showLvlPl ? sl4 : na, "4H Swing Low",  color=color.new(color.orange, 20), linewidth=2, style=plot.style_linebr)
+plot(showLvlPl ? eq4 : na, "4H Denge (%50)", color=color.new(color.gray, 40), linewidth=1, style=plot.style_linebr)
+plot(showLvlPl ? sh1 : na, "1H Swing High (BSL)", color=color.new(color.red, 45), linewidth=1, style=plot.style_linebr)
+plot(showLvlPl ? sl1 : na, "1H Swing Low (SSL)",  color=color.new(color.green, 45), linewidth=1, style=plot.style_linebr)
+plot(showLvlPl ? eqh1 : na, "1H EQH", color=color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+plot(showLvlPl ? eql1 : na, "1H EQL", color=color.new(color.green, 0), linewidth=2, style=plot.style_linebr)
+
+var box bB4o = na
+var box bB4f = na
+var box bS4o = na
+var box bS4f = na
+var box bB1o = na
+var box bB1f = na
+var box bS1o = na
+var box bS1f = na
+
+if barstate.islast and showZones
+    bB4o := f_box(bB4o, boT4, boB4, boM4, color.new(color.teal, 80),   "4H TALEP OB")
+    bB4f := f_box(bB4f, bfT4, bfB4, bfM4, color.new(color.teal, 88),   "4H FVG ▲")
+    bS4o := f_box(bS4o, soT4, soB4, soM4, color.new(color.maroon, 78), "4H ARZ OB")
+    bS4f := f_box(bS4f, sfT4, sfB4, sfM4, color.new(color.maroon, 88), "4H FVG ▼")
+    bB1o := f_box(bB1o, boT1, boB1, boM1, color.new(color.green, 80),  "1H OB ▲")
+    bB1f := f_box(bB1f, bfT1, bfB1, bfM1, color.new(color.lime, 90),   "1H FVG ▲")
+    bS1o := f_box(bS1o, soT1, soB1, soM1, color.new(color.red, 80),    "1H OB ▼")
+    bS1f := f_box(bS1f, sfT1, sfB1, sfM1, color.new(color.orange, 90), "1H FVG ▼")
+
+// Grafik TF yapı etiketleri
+if showStruct and evT5 == time and ev5 != 0
+    label.new(bar_index, ev5 > 0 ? low : high, f_evTxt(ev5), style=ev5 > 0 ? label.style_label_up : label.style_label_down,
+         color=color.new(ev5 > 0 ? color.green : color.red, 70), textcolor=color.white, size=size.tiny)
+
+// Süpürme işaretleri
+plotshape(swLEvt, "SSL süpürüldü", style=shape.xcross, location=location.belowbar, color=color.lime, size=size.tiny)
+plotshape(swHEvt, "BSL süpürüldü", style=shape.xcross, location=location.abovebar, color=color.red, size=size.tiny)
+
+// Sinyal çizimi
+f_draw(bool isLong, float entry, float sl, float tp1, int score) =>
+    float risk = math.abs(entry - sl)
+    float tp2 = isLong ? entry + rr * risk : entry - rr * risk
+    float tpUse = na(tp1) ? tp2 : tp1
+    float r1 = risk > 0 ? math.abs(tpUse - entry) / risk : na
+    string txt = (isLong ? "LONG" : "SHORT") + "  skor " + str.tostring(score) + "/6\n" +
+         "Giriş " + str.tostring(entry, format.mintick) + "\n" +
+         "SL " + str.tostring(sl, format.mintick) + "\n" +
+         "TP1 " + str.tostring(tpUse, format.mintick) + " (" + str.tostring(r1, "#.#") + "R)\n" +
+         "TP2 " + str.tostring(tp2, format.mintick) + " (" + str.tostring(rr, "#.#") + "R)"
+    label.new(bar_index, isLong ? low : high, txt, style=isLong ? label.style_label_up : label.style_label_down,
+         color=isLong ? color.new(color.green, 15) : color.new(color.red, 15), textcolor=color.white, size=size.small)
+    if showLvls
+        line.new(bar_index, entry, bar_index + 40, entry, color=color.white, style=line.style_solid)
+        line.new(bar_index, sl,    bar_index + 40, sl,    color=color.red,   style=line.style_dashed)
+        line.new(bar_index, tpUse, bar_index + 40, tpUse, color=color.lime,  style=line.style_dashed)
+        line.new(bar_index, tp2,   bar_index + 40, tp2,   color=color.aqua,  style=line.style_dotted)
+    0
+
+if sigL
+    f_draw(true, close, slL, f_nearAbove(close, eqh1, sh1, sh4), scoreL)
+if sigS
+    f_draw(false, close, slS, f_nearBelow(close, eql1, sl1, sl4), scoreS)
+
+plotshape(sigL, "LONG", style=shape.triangleup,   location=location.belowbar, color=color.lime, size=size.small)
+plotshape(sigS, "SHORT", style=shape.triangledown, location=location.abovebar, color=color.red,  size=size.small)
+
+// ============================== TABLO =======================================
+var table tb = table.new(position.top_right, 2, 13, border_width=1, frame_color=color.gray, frame_width=1)
+var table tc = table.new(position.bottom_right, 3, 5, border_width=1, frame_color=color.gray, frame_width=1)
+
+color cGood = color.new(color.green, 35)
+color cBad  = color.new(color.red, 35)
+color cWait = color.new(color.gray, 45)
+color cWarn = color.new(color.orange, 30)
+
+if barstate.islast and showTbl
+    table.cell(tb, 0, 0, "MTF SMC  •  " + syminfo.ticker, text_color=color.white, bgcolor=color.new(color.blue, 30), text_size=size.small)
+    table.merge_cells(tb, 0, 0, 1, 0)
+
+    // 1) 4H yön
+    string dirTxt = t4 == 1 ? "YÜKSELİŞ ▲" : t4 == -1 ? "DÜŞÜŞ ▼" : "NÖTR"
+    string pdTxt = na(eq4) ? "" : (close < eq4 ? "  | Discount" : "  | Premium")
+    f_cell(tb, 1, "1) 4H Yön", dirTxt + pdTxt, t4 == 1 ? cGood : t4 == -1 ? cBad : cWait)
+    f_cell(tb, 2, "    4H son yapı", f_evTxt(ev4) + "  (" + f_ago(evT4) + ")", cWait)
+
+    // 2) 1H likidite
+    float ssl = f_nearBelow(close, eql1, sl1, sl4)
+    float bsl = f_nearAbove(close, eqh1, sh1, sh4)
+    string sslTxt = (na(ssl) ? "-" : str.tostring(ssl, format.mintick)) + (sweepL ? "  ✓ SÜPÜRÜLDÜ (" + swLKind + ")" : "")
+    string bslTxt = (na(bsl) ? "-" : str.tostring(bsl, format.mintick)) + (sweepS ? "  ✓ SÜPÜRÜLDÜ (" + swHKind + ")" : "")
+    f_cell(tb, 3, "2) Alt likidite (SSL)", sslTxt, sweepL ? cGood : cWait)
+    f_cell(tb, 4, "    Üst likidite (BSL)", bslTxt, sweepS ? cBad : cWait)
+    string poiTxt = (poiL ? "Talep teması ✓  " : "") + (poiS ? "Arz teması ✓" : "")
+    f_cell(tb, 5, "    OB/FVG teması", poiTxt == "" ? "yok" : poiTxt, poiTxt == "" ? cWait : (poiL ? cGood : cBad))
+
+    // 3) 15m yapı
+    bool c15ok = t4 == 1 ? c15L : t4 == -1 ? c15S : false
+    f_cell(tb, 6, "3) 15m yapı", f_evTxt(ev15) + "  (" + f_ago(evT15) + ")" + (c15ok ? "  ✓" : ""), c15ok ? cGood : cWait)
+
+    // 4) 5m tetik
+    bool trok = t4 == 1 ? trigL : t4 == -1 ? trigS : false
+    f_cell(tb, 7, "4) Tetik (grafik)", f_evTxt(ev5) + "  (" + f_ago(evT5) + ")" + (trok ? "  ✓" : ""), trok ? cGood : cWait)
+
+    // seans / haber
+    f_cell(tb, 8, "Seans", useSess ? (inSess ? "London/NY ✓" : "Seans dışı ✗") : "filtre kapalı", useSess ? (inSess ? cGood : cWarn) : cWait)
+
+    int nextEv = na
+    string nextNm = ""
+    for i = 0 to array.size(evTimes) - 1
+        int ts = array.get(evTimes, i)
+        if ts > timenow and (na(nextEv) or ts < nextEv)
+            nextEv := ts
+            nextNm := array.get(evNames, i)
+    string nxt = na(nextEv) ? "tanımlı haber yok" : nextNm + "  " + str.format_time(nextEv, "dd MMM HH:mm", dispTz)
+    f_cell(tb, 9, "Haber", newsBlock ? "⚠ HABER PENCERESİ – İŞLEM YOK" : nxt, newsBlock ? cWarn : cWait)
+
+    string nbTxt = netUsd == 0 ? "girilmedi" : (netUsd > 0 ? "USD↑" : "USD↓") + (symSign == 0 ? "" : symNews > 0 ? "  → " + tk + " ▲" : "  → " + tk + " ▼")
+    f_cell(tb, 10, "Haber sonucu", nbTxt, netUsd == 0 ? cWait : (symNews > 0 ? cGood : symNews < 0 ? cBad : cWait))
+
+    // sonuç
+    string waiting = ""
+    if not ltfOk
+        waiting := "Grafiği 5m (veya altı) yap"
+    else if t4 == 0
+        waiting := "4H yön net değil – bekle"
+    else
+        bool sw = t4 == 1 ? sweepL : sweepS
+        waiting := not sw ? "1H likidite süpürmesi bekleniyor" : not c15ok ? "15m BOS/ChoCH onayı bekleniyor" : not trok ? "5m tetik bekleniyor" : "Filtreler (haber/seans/stop) engelliyor"
+    bool anyReady = readyL or readyS
+    string res = readyL ? "LONG HAZIR  (" + str.tostring(scoreL) + "/6)" : readyS ? "SHORT HAZIR  (" + str.tostring(scoreS) + "/6)" : "BEKLE: " + waiting
+    f_cell(tb, 11, "SONUÇ", res, readyL ? cGood : readyS ? cBad : cWait)
+    string scTxt = t4 == 1 ? "Long skor " + str.tostring(scoreL) + "/6" : t4 == -1 ? "Short skor " + str.tostring(scoreS) + "/6" : "-"
+    f_cell(tb, 12, "Kurulum skoru", scTxt, cWait)
+
+if barstate.islast and showCheat
+    table.cell(tc, 0, 0, "Haber", text_color=color.white, bgcolor=color.new(color.blue, 30), text_size=size.tiny)
+    table.cell(tc, 1, 0, "USD↑ Altın↓", text_color=color.white, bgcolor=color.new(color.green, 40), text_size=size.tiny)
+    table.cell(tc, 2, 0, "USD↓ Altın↑", text_color=color.white, bgcolor=color.new(color.red, 40), text_size=size.tiny)
+    string[] hn = array.from("NFP (iş)", "CPI (enflasyon)", "FOMC (faiz)", "Jobless (işsizlik)")
+    string[] up = array.from("Fazla iş", "Yüksek", "Faiz artışı / şahin", "Düşük")
+    string[] dn = array.from("Az iş", "Düşük", "Faiz indirimi / güvercin", "Yüksek")
+    for i = 0 to 3
+        table.cell(tc, 0, i + 1, array.get(hn, i), text_color=color.white, bgcolor=color.new(color.black, 15), text_size=size.tiny, text_halign=text.align_left)
+        table.cell(tc, 1, i + 1, array.get(up, i), text_color=color.white, bgcolor=color.new(color.black, 15), text_size=size.tiny, text_halign=text.align_left)
+        table.cell(tc, 2, i + 1, array.get(dn, i), text_color=color.white, bgcolor=color.new(color.black, 15), text_size=size.tiny, text_halign=text.align_left)
+
+// ============================== STRATEJİ (BACKTEST) =========================
+grpT = "Strateji / Risk"
+riskPct = input.float(1.0, "İşlem başına risk (% özsermaye)", minval=0.1, step=0.1, group=grpT)
+tp1Pct  = input.float(50, "TP1'de kapatılacak oran (%)", minval=1, maxval=99, group=grpT)
+useBE   = input.bool(true, "TP1 sonrası stopu girişe çek", group=grpT)
+startDate = input.time(timestamp("01 Jan 2024 00:00 +0000"), "Test başlangıç tarihi", group=grpT)
+
+var float stopL = na
+var float tp1L = na
+var float tp2L = na
+var bool hitL = false
+var float stopS = na
+var float tp1S = na
+var float tp2S = na
+var bool hitS = false
+
+bool inRange = time >= startDate
+
+if sigL and inRange and slL < close
+    float riskD = close - slL
+    stopL := slL
+    tp1L := math.max(nz(f_nearAbove(close, eqh1, sh1, sh4), close + riskD), close + riskD)
+    tp2L := close + rr * riskD
+    hitL := false
+    float q = (strategy.equity * riskPct / 100) / (riskD * syminfo.pointvalue)
+    strategy.entry("L", strategy.long, qty=q)
+
+if sigS and inRange and slS > close
+    float riskD = slS - close
+    stopS := slS
+    tp1S := math.min(nz(f_nearBelow(close, eql1, sl1, sl4), close - riskD), close - riskD)
+    tp2S := close - rr * riskD
+    hitS := false
+    float q = (strategy.equity * riskPct / 100) / (riskD * syminfo.pointvalue)
+    strategy.entry("S", strategy.short, qty=q)
+
+if strategy.position_size > 0
+    if high >= tp1L
+        hitL := true
+    float stL = useBE and hitL ? strategy.position_avg_price : stopL
+    strategy.exit("L-TP1", "L", qty_percent=tp1Pct, limit=tp1L, stop=stL)
+    strategy.exit("L-TP2", "L", limit=tp2L, stop=stL)
+
+if strategy.position_size < 0
+    if low <= tp1S
+        hitS := true
+    float stS = useBE and hitS ? strategy.position_avg_price : stopS
+    strategy.exit("S-TP1", "S", qty_percent=tp1Pct, limit=tp1S, stop=stS)
+    strategy.exit("S-TP2", "S", limit=tp2S, stop=stS)
