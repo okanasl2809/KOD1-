@@ -94,11 +94,16 @@ bJob  = input.string(optNone, "Jobless sonucu", options=[optNone, optUp, optDn],
      tooltip="DİKKAT ters: İşsizlik başvurusu beklentiden YÜKSEK = USD↓. Düşük = USD↑.")
 
 grpD = "Görünüm"
-showZones  = input.bool(true, "OB / FVG kutularını göster", group=grpD)
-showLvlPl  = input.bool(true, "Likidite / swing seviyelerini göster", group=grpD)
-showStruct = input.bool(true, "Grafik TF BOS/ChoCH etiketleri", group=grpD)
-showTbl    = input.bool(true, "Kontrol listesi tablosu", group=grpD)
-showCheat  = input.bool(true, "Haber → Dolar/Altın tablosu", group=grpD)
+simpleMode = input.bool(true, "SADE MOD: grafikte sadece AL/SAT işareti + panel (kutu, çizgi, etiketleri gizler)", group=grpD)
+showZones0  = input.bool(true, "OB / FVG kutularını göster (sade mod kapalıyken)", group=grpD)
+showLvlPl0  = input.bool(true, "Likidite / swing seviyelerini göster (sade mod kapalıyken)", group=grpD)
+showStruct0 = input.bool(true, "Grafik TF BOS/ChoCH etiketleri (sade mod kapalıyken)", group=grpD)
+showTbl    = input.bool(true, "Kontrol listesi paneli (grafiğe bağlı)", group=grpD)
+showCheat  = input.bool(false, "Haber → Dolar/Altın paneli (grafiğe bağlı)", group=grpD)
+
+showZones  = showZones0 and not simpleMode
+showLvlPl  = showLvlPl0 and not simpleMode
+showStruct = showStruct0 and not simpleMode
 
 grpAl = "Bildirimler (hangi aşamalar alarm göndersin)"
 alStage1  = input.bool(false, "Aşama 1/4: 4H yön belli (sık gelebilir, kapalı önerilir)", group=grpAl)
@@ -274,12 +279,6 @@ f_ago(int t) =>
 
 f_nb(string s) =>
     s == optUp ? 1 : s == optDn ? -1 : 0
-
-f_cell(table t, int r, string k, string v, color c) =>
-    table.cell(t, 0, r, k, text_color=color.white, text_halign=text.align_left,
-         bgcolor=color.new(color.black, 15), text_size=size.small)
-    table.cell(t, 1, r, v, text_color=color.white, text_halign=text.align_left,
-         bgcolor=c, text_size=size.small)
 
 // ============================== VERİ ========================================
 [t4, sh4, sl4, shT4, slT4, ev4, evT4, eqh4, eql4, a4] =
@@ -478,10 +477,13 @@ if showStruct and evT5 == time and ev5 != 0
          color=color.new(ev5 > 0 ? color.green : color.red, 70), textcolor=color.white, size=size.tiny)
 
 // Süpürme işaretleri
-plotshape(swLEvt, "SSL süpürüldü", style=shape.xcross, location=location.belowbar, color=color.lime, size=size.tiny)
-plotshape(swHEvt, "BSL süpürüldü", style=shape.xcross, location=location.abovebar, color=color.red, size=size.tiny)
+plotshape(swLEvt and not simpleMode, "SSL süpürüldü", style=shape.xcross, location=location.belowbar, color=color.lime, size=size.tiny)
+plotshape(swHEvt and not simpleMode, "BSL süpürüldü", style=shape.xcross, location=location.abovebar, color=color.red, size=size.tiny)
 
 // Sinyal çizimi
+plotshape(sigL, "AL sinyali", style=shape.labelup, location=location.belowbar, color=color.new(color.green, 0), textcolor=color.white, text="AL", size=size.large)
+plotshape(sigS, "SAT sinyali", style=shape.labeldown, location=location.abovebar, color=color.new(color.red, 0), textcolor=color.white, text="SAT", size=size.large)
+
 f_draw(bool isLong, float entry, float sl, float tp1, int score) =>
     float risk = math.abs(entry - sl)
     float tp2 = isLong ? entry + rr * risk : entry - rr * risk
@@ -492,7 +494,7 @@ f_draw(bool isLong, float entry, float sl, float tp1, int score) =>
          "SL " + str.tostring(sl, format.mintick) + "\n" +
          "TP1 " + str.tostring(tpUse, format.mintick) + " (" + str.tostring(r1, "#.#") + "R)\n" +
          "TP2 " + str.tostring(tp2, format.mintick) + " (" + str.tostring(rr, "#.#") + "R)"
-    label.new(bar_index, isLong ? low : high, txt, style=isLong ? label.style_label_up : label.style_label_down,
+    label.new(bar_index + 2, entry, txt, style=label.style_label_left,
          color=isLong ? color.new(color.green, 15) : color.new(color.red, 15), textcolor=color.white, size=size.small)
     if showLvls
         line.new(bar_index, entry, bar_index + 40, entry, color=color.white, style=line.style_solid)
@@ -563,45 +565,20 @@ if barstate.isconfirmed
         string why = t4 != nz(t4[1]) ? "4H yön değişti" : (nz(side[1]) == 1 ? failL : failH) ? "süpürme ucu kırıldı (sahte süpürme)" : "süre doldu, onay/tetik gelmedi"
         alert("❌ KURULUM İPTAL (" + (nz(side[1]) == 1 ? "AL" : "SAT") + ") [" + syminfo.ticker + "]\nSebep: " + why + "\nNE YAP: Bu kurulumu bırak, pozisyon açma. Yeni likidite süpürmesi bekle.", alert.freq_once_per_bar_close)
 
-// ============================== TABLO =======================================
-var table tb = table.new(position.top_right, 2, 13, border_width=1, frame_color=color.gray, frame_width=1)
-var table tc = table.new(position.bottom_right, 3, 5, border_width=1, frame_color=color.gray, frame_width=1)
-
-color cGood = color.new(color.green, 35)
-color cBad  = color.new(color.red, 35)
-color cWait = color.new(color.gray, 45)
-color cWarn = color.new(color.orange, 30)
+// ============== PANEL (grafiğe bağlı etiket: zoom/kaydırmayla birlikte hareket eder) ==============
+var label lbPanel = na
+var label lbCheat = na
 
 if barstate.islast and showTbl
-    table.cell(tb, 0, 0, "MTF SMC  •  " + syminfo.ticker, text_color=color.white, bgcolor=color.new(color.blue, 30), text_size=size.small)
-    table.merge_cells(tb, 0, 0, 1, 0)
-
-    // 1) 4H yön
     string dirTxt = t4 == 1 ? "YÜKSELİŞ ▲" : t4 == -1 ? "DÜŞÜŞ ▼" : "NÖTR"
-    string pdTxt = na(eq4) ? "" : (close < eq4 ? "  | Discount" : "  | Premium")
-    f_cell(tb, 1, "1) 4H Yön", dirTxt + pdTxt, t4 == 1 ? cGood : t4 == -1 ? cBad : cWait)
-    f_cell(tb, 2, "    4H son yapı", f_evTxt(ev4) + "  (" + f_ago(evT4) + ")", cWait)
-
-    // 2) 1H likidite
+    string pdTxt = na(eq4) ? "" : (close < eq4 ? " | Discount" : " | Premium")
     float ssl = f_nearBelow(close, eql1, sl1, sl4)
     float bsl = f_nearAbove(close, eqh1, sh1, sh4)
-    string sslTxt = (na(ssl) ? "-" : str.tostring(ssl, format.mintick)) + (sweepL ? "  ✓ SÜPÜRÜLDÜ (" + swLKind + ")" : "")
-    string bslTxt = (na(bsl) ? "-" : str.tostring(bsl, format.mintick)) + (sweepS ? "  ✓ SÜPÜRÜLDÜ (" + swHKind + ")" : "")
-    f_cell(tb, 3, "2) Alt likidite (SSL)", sslTxt, sweepL ? cGood : cWait)
-    f_cell(tb, 4, "    Üst likidite (BSL)", bslTxt, sweepS ? cBad : cWait)
-    string poiTxt = (poiL ? "Talep teması ✓  " : "") + (poiS ? "Arz teması ✓" : "")
-    f_cell(tb, 5, "    OB/FVG teması", poiTxt == "" ? "yok" : poiTxt, poiTxt == "" ? cWait : (poiL ? cGood : cBad))
-
-    // 3) 15m yapı
+    string sslTxt = (na(ssl) ? "-" : str.tostring(ssl, format.mintick)) + (sweepL ? " ✓ SÜPÜRÜLDÜ (" + swLKind + ")" : "")
+    string bslTxt = (na(bsl) ? "-" : str.tostring(bsl, format.mintick)) + (sweepS ? " ✓ SÜPÜRÜLDÜ (" + swHKind + ")" : "")
+    string poiTxt = (poiL ? "Talep teması ✓ " : "") + (poiS ? "Arz teması ✓" : "")
     bool c15ok = t4 == 1 ? c15L : t4 == -1 ? c15S : false
-    f_cell(tb, 6, "3) 15m yapı", f_evTxt(ev15) + "  (" + f_ago(evT15) + ")" + (c15ok ? "  ✓" : ""), c15ok ? cGood : cWait)
-
-    // 4) 5m tetik
     bool trok = t4 == 1 ? trigL : t4 == -1 ? trigS : false
-    f_cell(tb, 7, "4) Tetik (grafik)", f_evTxt(ev5) + "  (" + f_ago(evT5) + ")" + (trok ? "  ✓" : ""), trok ? cGood : cWait)
-
-    // seans / haber
-    f_cell(tb, 8, "Seans", useSess ? (inSess ? "London/NY ✓" : "Seans dışı ✗") : "filtre kapalı", useSess ? (inSess ? cGood : cWarn) : cWait)
 
     int nextEv = na
     string nextNm = ""
@@ -610,13 +587,9 @@ if barstate.islast and showTbl
         if ts > timenow and (na(nextEv) or ts < nextEv)
             nextEv := ts
             nextNm := array.get(evNames, i)
-    string nxt = na(nextEv) ? "tanımlı haber yok" : nextNm + "  " + str.format_time(nextEv, "dd MMM HH:mm", dispTz)
-    f_cell(tb, 9, "Haber", newsBlock ? "⚠ HABER PENCERESİ – İŞLEM YOK" : nxt, newsBlock ? cWarn : cWait)
+    string nxt = na(nextEv) ? "tanımlı haber yok" : nextNm + " " + str.format_time(nextEv, "dd MMM HH:mm", dispTz)
+    string nbTxt = netUsd == 0 ? "girilmedi" : (netUsd > 0 ? "USD↑" : "USD↓") + (symSign == 0 ? "" : symNews > 0 ? " → " + tk + " ▲" : " → " + tk + " ▼")
 
-    string nbTxt = netUsd == 0 ? "girilmedi" : (netUsd > 0 ? "USD↑" : "USD↓") + (symSign == 0 ? "" : symNews > 0 ? "  → " + tk + " ▲" : "  → " + tk + " ▼")
-    f_cell(tb, 10, "Haber sonucu", nbTxt, netUsd == 0 ? cWait : (symNews > 0 ? cGood : symNews < 0 ? cBad : cWait))
-
-    // sonuç
     string waiting = ""
     if not ltfOk
         waiting := "Grafiği 5m (veya altı) yap"
@@ -625,23 +598,36 @@ if barstate.islast and showTbl
     else
         bool sw = t4 == 1 ? sweepL : sweepS
         waiting := not sw ? "1H likidite süpürmesi bekleniyor" : not c15ok ? "15m BOS/ChoCH onayı bekleniyor" : not trok ? "5m tetik bekleniyor" : "Filtreler (haber/seans/stop) engelliyor"
-    bool anyReady = readyL or readyS
-    string res = readyL ? "LONG HAZIR  (" + str.tostring(scoreL) + "/6)" : readyS ? "SHORT HAZIR  (" + str.tostring(scoreS) + "/6)" : "AŞAMA " + str.tostring(stage) + "/4 – " + waiting
-    f_cell(tb, 11, "SONUÇ", res, readyL ? cGood : readyS ? cBad : cWait)
+    string res = readyL ? "LONG HAZIR (" + str.tostring(scoreL) + "/6)" : readyS ? "SHORT HAZIR (" + str.tostring(scoreS) + "/6)" : "AŞAMA " + str.tostring(stage) + "/4 – " + waiting
     string scTxt = t4 == 1 ? "Long skor " + str.tostring(scoreL) + "/6" : t4 == -1 ? "Short skor " + str.tostring(scoreS) + "/6" : "-"
-    f_cell(tb, 12, "Kurulum skoru", scTxt, cWait)
+
+    string panel = "MTF SMC • " + syminfo.ticker + "\n" +
+         "1) 4H Yön: " + dirTxt + pdTxt + "\n" +
+         "   4H son yapı: " + f_evTxt(ev4) + " (" + f_ago(evT4) + ")\n" +
+         "2) Alt likidite (SSL): " + sslTxt + "\n" +
+         "   Üst likidite (BSL): " + bslTxt + "\n" +
+         "   OB/FVG teması: " + (poiTxt == "" ? "yok" : poiTxt) + "\n" +
+         "3) 15m yapı: " + f_evTxt(ev15) + " (" + f_ago(evT15) + ")" + (c15ok ? " ✓" : "") + "\n" +
+         "4) Tetik: " + f_evTxt(ev5) + " (" + f_ago(evT5) + ")" + (trok ? " ✓" : "") + "\n" +
+         "Seans: " + (useSess ? (inSess ? "London/NY ✓" : "Seans dışı ✗") : "filtre kapalı") + "\n" +
+         "Haber: " + (newsBlock ? "⚠ HABER PENCERESİ – İŞLEM YOK" : nxt) + "\n" +
+         "Haber sonucu: " + nbTxt + "\n" +
+         "SONUÇ: " + res + "\n" +
+         "Skor: " + scTxt
+    color pc = readyL ? color.new(color.green, 20) : readyS ? color.new(color.red, 20) : newsBlock ? color.new(color.orange, 20) : color.new(color.gray, 25)
+    if not na(lbPanel)
+        label.delete(lbPanel)
+    lbPanel := label.new(bar_index + 4, close, panel, style=label.style_label_left, color=pc, textcolor=color.white, size=size.small, textalign=text.align_left)
 
 if barstate.islast and showCheat
-    table.cell(tc, 0, 0, "Haber", text_color=color.white, bgcolor=color.new(color.blue, 30), text_size=size.tiny)
-    table.cell(tc, 1, 0, "USD↑ Altın↓", text_color=color.white, bgcolor=color.new(color.green, 40), text_size=size.tiny)
-    table.cell(tc, 2, 0, "USD↓ Altın↑", text_color=color.white, bgcolor=color.new(color.red, 40), text_size=size.tiny)
-    string[] hn = array.from("NFP (iş)", "CPI (enflasyon)", "FOMC (faiz)", "Jobless (işsizlik)")
-    string[] up = array.from("Fazla iş", "Yüksek", "Faiz artışı / şahin", "Düşük")
-    string[] dn = array.from("Az iş", "Düşük", "Faiz indirimi / güvercin", "Yüksek")
-    for i = 0 to 3
-        table.cell(tc, 0, i + 1, array.get(hn, i), text_color=color.white, bgcolor=color.new(color.black, 15), text_size=size.tiny, text_halign=text.align_left)
-        table.cell(tc, 1, i + 1, array.get(up, i), text_color=color.white, bgcolor=color.new(color.black, 15), text_size=size.tiny, text_halign=text.align_left)
-        table.cell(tc, 2, i + 1, array.get(dn, i), text_color=color.white, bgcolor=color.new(color.black, 15), text_size=size.tiny, text_halign=text.align_left)
+    string cheat = "HABER → DOLAR/ALTIN\n" +
+         "NFP: fazla iş USD↑ Altın↓ | az iş USD↓ Altın↑\n" +
+         "CPI: yüksek USD↑ Altın↓ | düşük USD↓ Altın↑\n" +
+         "FOMC: şahin USD↑ Altın↓ | güvercin USD↓ Altın↑\n" +
+         "Jobless (ters): düşük USD↑ Altın↓ | yüksek USD↓ Altın↑"
+    if not na(lbCheat)
+        label.delete(lbCheat)
+    lbCheat := label.new(bar_index + 4, close - 6 * a5, cheat, style=label.style_label_left, color=color.new(color.blue, 35), textcolor=color.white, size=size.tiny, textalign=text.align_left)
 
 // ============================== ALARMLAR ====================================
 alertcondition(sigL, "MTF-SMC LONG", "MTF-SMC LONG sinyali: 4H yön + 1H SSL süpürme + 15m onay + tetik")
