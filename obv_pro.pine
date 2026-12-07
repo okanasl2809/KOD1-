@@ -1,0 +1,653 @@
+// This source code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// Trend cizgisi algoritmasi: © LonesomeTheBlue — OBV Pro v2: v6, skor sistemi, AL/SAT, ATR stop/hedef, ic backtest
+//
+// OBV (On Balance Volume, Granville 1963): kapanis yukseldiyse hacim eklenir, dustuyse cikarilir.
+// Mutlak degeri anlamsizdir; onemli olan YONU, TRENDI ve FIYATLA UYUMU. Hacim fiyattan once hareket eder.
+//
+// v2 DEGISIKLIKLER (onceki surume gore):
+//   + AL / SAT skor sistemi: BAGLAM (trend, OBV/EMA, fiyat/EMA, ust zaman dilimleri) + TETIKLEYICI + VETO filtreleri
+//   + ATR/swing tabanli STOP ve HEDEF (R:R) cizgileri
+//   + Ic backtest (simulasyon): islem sayisi, kazanma %, ort. R, profit factor, tetikleyici bazinda basari
+//   + Sinyal yogunlugu (Sade / Normal / Tumu): grafik kalabaligi azaltildi
+//   + ADX rejim filtresi (yatay piyasada trend-takipci sinyaller engellenir)
+//   + Uyumsuzluk "taze mi" kontrolu: pivot gecikmesi nedeniyle fiyat cok kactiysa sinyal verilmez
+//   + Ust zaman dilimi OBV'si repaint etmez (kapanmis HTF mumu, lookahead_on + [1]) ve TF'ler ayarlanabilir
+//   + Trend cizgisi hesabi sinirlandi (tarama + hesaplama penceresi) ve cizgiler sadece son barda cizilir (hiz)
+//   + Forex/CFD tick-hacim uyarisi
+
+//@version=6
+indicator("OBV Pro v2 - Skor, AL/SAT, Stop/Hedef", shorttitle="OBV Pro v2", format=format.volume, max_bars_back=4000, max_lines_count=500, max_labels_count=500)
+
+// ═════════════════════════ Girdiler
+grpO = "OBV"
+obvSigLen = input.int(20, "OBV sinyal EMA", minval=2, group=grpO)
+
+grpT = "OBV trend çizgileri"
+showTL = input.bool(true, "Destek / direnç çizgilerini çiz", group=grpT)
+prd    = input.int(10, "Pivot periyodu", minval=3, maxval=50, group=grpT)
+PPnum  = input.int(3, "Kontrol edilecek pivot sayısı", minval=2, maxval=3, group=grpT)
+maxScan   = input.int(300, "Çizgi geçerlilik taraması (bar)", minval=50, maxval=1000, group=grpT, tooltip="Hız için: çizgi bu kadar bar geriye doğru kontrol edilir.")
+calcBars  = input.int(5000, "Trend çizgisi hesaplama penceresi (bar)", minval=500, maxval=20000, group=grpT, tooltip="Sadece son N barda hesaplanır. Eski barlarda kırılım sinyali üretilmez.")
+
+grpU = "Uyumsuzluk"
+rangeUpper = input.int(60, "Maks. pivot aralığı", minval=1, group=grpU)
+rangeLower = input.int(5, "Min. pivot aralığı", minval=1, group=grpU)
+showDivL   = input.bool(true, "Uyumsuzluk çizgilerini çiz (OBV + fiyat)", group=grpU)
+divFresh   = input.float(2.0, "Taze uyumsuzluk: fiyat pivottan en fazla (ATR x) uzaklaşmış olsun", minval=0.5, step=0.5, group=grpU, tooltip="Pivot teyidi gecikmeli geldiği için fiyat çok kaçtıysa AL/SAT tetiklenmez.")
+
+grpS = "Volatilite sıkışması"
+bbLen      = input.int(20, "Bollinger periyodu", minval=5, group=grpS)
+bbMult     = input.float(2.0, "Std. sapma çarpanı", minval=0.5, step=0.1, group=grpS)
+sqLookback = input.int(100, "Karşılaştırma penceresi (bar)", minval=20, group=grpS)
+sqPct      = input.int(10, "Sıkışma eşiği (%)", minval=1, maxval=50, group=grpS)
+sqWindow   = input.int(10, "Birleşim penceresi (bar)", minval=1, group=grpS)
+
+grpC = "Verimli soğuma"
+coolLen    = input.int(40, "Dalga arama penceresi (bar)", minval=10, maxval=300, group=grpC)
+minImpAtr  = input.float(3.0, "Yükseliş dalgası en az (ATR x)", minval=0.5, step=0.5, group=grpC)
+coolMin    = input.float(15, "Fiyat geri çekilmesi en az (%)", minval=1, maxval=100, group=grpC)
+coolMax    = input.float(62, "Fiyat geri çekilmesi en fazla (%)", minval=5, maxval=100, group=grpC)
+effRatio   = input.float(0.6, "OBV geri çekilmesi / fiyat geri çekilmesi en fazla", minval=0.1, maxval=1.5, step=0.05, group=grpC)
+useVolCool = input.bool(true, "Geri çekilmede ortalama hacim yükselişten düşük olmalı", group=grpC)
+
+grpW = "Şişme / kapitülasyon"
+stretchLen = input.int(20, "Fiyat ortalaması (EMA)", minval=5, group=grpW)
+stretchThr = input.float(2.5, "Fiyat uzaklığı eşiği (ATR x)", minval=0.5, step=0.1, group=grpW)
+zLen       = input.int(50, "OBV z-skoru periyodu", minval=10, group=grpW)
+zThr       = input.float(2.0, "OBV z-skoru eşiği", minval=0.5, step=0.1, group=grpW)
+volMult    = input.float(2.0, "Hacim patlaması (ortalama x)", minval=1.1, step=0.1, group=grpW)
+
+grpL = "Öncü / hacimsiz hareket"
+nh         = input.int(20, "Yeni zirve/dip penceresi (bar)", minval=5, group=grpL)
+showLead   = input.bool(true, "OBV öncü kırılımlarını göster", group=grpL)
+showHollow = input.bool(true, "Hacimsiz (OBV onaysız) zirveleri göster", group=grpL)
+
+grpK = "AL / SAT skoru"
+trEmaLen = input.int(50, "Fiyat trend EMA", minval=5, group=grpK)
+adxLen   = input.int(14, "ADX periyodu", minval=5, group=grpK)
+adxMin   = input.float(18.0, "ADX alt sınırı (trend-takipçi sinyaller için)", minval=0, step=1, group=grpK, tooltip="ADX bunun altındaysa piyasa yataydır; kırılım/soğuma/patlama tetikleyicileri engellenir. Uyumsuzluk tetikleyicileri etkilenmez.")
+minCtx   = input.int(2, "Trend tetikleyicileri için min. bağlam skoru (-5..+5)", minval=-5, maxval=5, group=grpK)
+revLimit = input.int(-2, "Dönüş (uyumsuzluk) tetikleyicileri için bağlam sınırı", minval=-5, maxval=5, group=grpK, tooltip="Dönüş sinyalleri trende ters olur; bağlam bu değerin altına inmediyse izin verilir. SAT için işaret tersine çevrilir.")
+cdBars   = input.int(5, "Aynı yönde iki sinyal arası min. bar", minval=1, group=grpK)
+tf1 = input.timeframe("60",  "Üst zaman dilimi 1", group=grpK)
+tf2 = input.timeframe("240", "Üst zaman dilimi 2", group=grpK)
+tf3 = input.timeframe("D",   "Üst zaman dilimi 3", group=grpK)
+tf4 = input.timeframe("W",   "Üst zaman dilimi 4", group=grpK, tooltip="Grafik zaman diliminden büyük olanlar skora katılır, diğerleri otomatik atlanır.")
+
+grpR = "Stop / hedef / ic backtest"
+stopLB    = input.int(5, "Stop: swing aralığı (bar)", minval=2, group=grpR)
+stopBuf   = input.float(0.25, "Stop: swing tamponu (ATR x)", minval=0, step=0.05, group=grpR)
+minStopAtr = input.float(1.0, "Stop: en az mesafe (ATR x)", minval=0.2, step=0.1, group=grpR)
+maxStopAtr = input.float(3.0, "Stop: en çok mesafe (ATR x)", minval=0.5, step=0.1, group=grpR)
+rrT       = input.float(2.0, "Hedef (R katı)", minval=0.5, step=0.25, group=grpR)
+maxHold   = input.int(60, "Maks. pozisyon süresi (bar)", minval=5, group=grpR)
+costPct   = input.float(0.1, "İşlem maliyeti (% / işlem, komisyon+kayma)", minval=0, step=0.01, group=grpR)
+allowShort = input.bool(false, "Backtest: SAT sinyalinde short da aç (kapalıysa SAT sadece long'u kapatır)", group=grpR)
+
+grpG = "Görünüm / alarm"
+density     = input.string("Normal", "Sinyal yoğunluğu", options=["Sade", "Normal", "Tümü"], group=grpG, tooltip="Sade: sadece AL/SAT. Normal: + kırılım, uyumsuzluk, patlama, soğuma-devam, şişme. Tümü: her şey.")
+onlyClosed  = input.bool(true, "Sinyalleri sadece kapanmış mumda ver", group=grpG)
+showOnPrice = input.bool(true, "Sinyalleri fiyat grafiğinde de göster", group=grpG)
+showLevels  = input.bool(true, "Açık işlemin stop/hedef çizgilerini fiyatta göster", group=grpG)
+showTable   = input.bool(true, "Durum tablosu", group=grpG)
+showTrStats = input.bool(true, "Tabloda tetikleyici bazında başarı", group=grpG)
+tblPos      = input.string("Sağ üst", "Tablo konumu", options=["Sağ üst", "Sağ alt", "Sol üst", "Sol alt"], group=grpG)
+useAlertFn  = input.bool(true, "alert() ile tek alarmda topla", group=grpG)
+
+lvlN = density != "Sade"
+lvlA = density == "Tümü"
+
+// Renkler
+cUp   = #26a69a
+cDn   = #ef5350
+cBull = #00897b
+cBear = #c62828
+cSq   = #fbc02d
+cCool = #1e88e5
+cWeak = #ff9800
+cSwl  = #d500f9
+cGry  = #787B86
+
+// ═════════════════════════ Temel seriler
+obvS   = ta.obv
+noVol  = ta.cum(nz(volume)) == 0
+obvEma = ta.ema(obvS, obvSigLen)
+atr    = ta.atr(14)
+cf     = barstate.isconfirmed or not onlyClosed
+
+// ═════════════════════════ OBV pivotlari (prd bar gecikmeyle teyit edilir)
+ph  = ta.pivothigh(obvS, prd, prd)
+pl  = ta.pivotlow(obvS, prd, prd)
+phF = not na(ph)
+plF = not na(pl)
+
+// pos = pivotun teyit edildigi bar (pivot bari + prd), val = pivot degeri
+t1p = ta.valuewhen(phF, bar_index, 0)
+t2p = ta.valuewhen(phF, bar_index, 1)
+t3p = ta.valuewhen(phF, bar_index, 2)
+t1v = ta.valuewhen(phF, ph, 0)
+t2v = ta.valuewhen(phF, ph, 1)
+t3v = ta.valuewhen(phF, ph, 2)
+b1p = ta.valuewhen(plF, bar_index, 0)
+b2p = ta.valuewhen(plF, bar_index, 1)
+b3p = ta.valuewhen(plF, bar_index, 2)
+b1v = ta.valuewhen(plF, pl, 0)
+b2v = ta.valuewhen(plF, pl, 1)
+b3v = ta.valuewhen(plF, pl, 2)
+
+// ═════════════════════════ 1a) Granville alan trendi
+fieldUp = t1v > t2v and b1v > b2v
+fieldDn = t1v < t2v and b1v < b2v
+fieldUpStart = cf and fieldUp and not fieldUp[1]
+fieldDnStart = cf and fieldDn and not fieldDn[1]
+
+// ═════════════════════════ 1b) OBV destek / direnc trend cizgileri (LonesomeTheBlue algoritmasi, hizlandirilmis)
+var array<line> trLines = array.new<line>()
+for ln in trLines
+    line.delete(ln)
+array.clear(trLines)
+
+float supNext = na     // en yakin destek cizgisinin BIR SONRAKI bardaki degeri
+float resNext = na
+int   supKey  = na
+int   resKey  = na
+bool  inCalc  = last_bar_index - bar_index <= calcBars
+bool  drawNow = showTL and lvlN and barstate.islast
+
+if inCalc
+    for p1 = 1 to PPnum - 1
+        // ---- destek (yukselen dipler)
+        for p2 = PPnum to p1 + 1
+            float val1 = p1 == 1 ? b1v : p1 == 2 ? b2v : b3v
+            float val2 = p2 == 1 ? b1v : p2 == 2 ? b2v : b3v
+            int   pos1 = p1 == 1 ? b1p : p1 == 2 ? b2p : b3p
+            int   pos2 = p2 == 1 ? b1p : p2 == 2 ? b2p : b3p
+            if not na(val1) and not na(val2) and not na(pos1) and not na(pos2) and pos1 > pos2 and val1 > val2
+                float diff = (val1 - val2) / (pos1 - pos2)
+                float tol  = math.max(math.abs(val2), 1.0) * 1e-9
+                int   x0   = math.max(pos2 + 1 - prd, bar_index - maxScan)
+                bool  valid = true
+                for x = x0 to bar_index
+                    if nz(obvS[bar_index - x]) < val2 + diff * (x - (pos2 - prd)) - tol
+                        valid := false
+                        break
+                if valid
+                    float nextV = val2 + diff * (bar_index + 1 - (pos2 - prd))
+                    if drawNow
+                        trLines.push(line.new(pos2 - prd, val2, bar_index, nextV - diff, color=color.new(cUp, 20), width=1))
+                    if na(supNext) or nextV > supNext
+                        supNext := nextV
+                        supKey  := pos2 * 10007 + pos1
+                    break
+        // ---- direnc (alcalan tepeler)
+        for p2 = PPnum to p1 + 1
+            float val1 = p1 == 1 ? t1v : p1 == 2 ? t2v : t3v
+            float val2 = p2 == 1 ? t1v : p2 == 2 ? t2v : t3v
+            int   pos1 = p1 == 1 ? t1p : p1 == 2 ? t2p : t3p
+            int   pos2 = p2 == 1 ? t1p : p2 == 2 ? t2p : t3p
+            if not na(val1) and not na(val2) and not na(pos1) and not na(pos2) and pos1 > pos2 and val1 < val2
+                float diff = (val2 - val1) / (pos1 - pos2)
+                float tol  = math.max(math.abs(val2), 1.0) * 1e-9
+                int   x0   = math.max(pos2 + 1 - prd, bar_index - maxScan)
+                bool  valid = true
+                for x = x0 to bar_index
+                    if nz(obvS[bar_index - x]) > val2 - diff * (x - (pos2 - prd)) + tol
+                        valid := false
+                        break
+                if valid
+                    float nextV = val2 - diff * (bar_index + 1 - (pos2 - prd))
+                    if drawNow
+                        trLines.push(line.new(pos2 - prd, val2, bar_index, nextV + diff, color=color.new(cDn, 20), width=1))
+                    if na(resNext) or nextV < resNext
+                        resNext := nextV
+                        resKey  := pos2 * 10007 + pos1
+                    break
+
+newLoLine = cf and not na(supKey) and (na(supKey[1]) or supKey != supKey[1])
+newHiLine = cf and not na(resKey) and (na(resKey[1]) or resKey != resKey[1])
+supBreak = cf and not na(supNext[1]) and obvS < supNext[1]
+resBreak = cf and not na(resNext[1]) and obvS > resNext[1]
+
+// ═════════════════════════ 2) Uyumsuzluk (fiyat <-> OBV)
+plDist     = ta.barssince(plF)[1]
+phDist     = ta.barssince(phF)[1]
+plPrevObv  = ta.valuewhen(plF, obvS[prd], 1)
+plPrevLow  = ta.valuewhen(plF, low[prd], 1)
+plPrevBar  = ta.valuewhen(plF, bar_index - prd, 1)
+phPrevObv  = ta.valuewhen(phF, obvS[prd], 1)
+phPrevHigh = ta.valuewhen(phF, high[prd], 1)
+phPrevBar  = ta.valuewhen(phF, bar_index - prd, 1)
+plInRange  = not na(plDist) and rangeLower <= plDist and plDist <= rangeUpper
+phInRange  = not na(phDist) and rangeLower <= phDist and phDist <= rangeUpper
+
+bullDiv = cf and plF and plInRange and low[prd] < plPrevLow and obvS[prd] > plPrevObv
+bearDiv = cf and phF and phInRange and high[prd] > phPrevHigh and obvS[prd] < phPrevObv
+// "Taze": fiyat pivottan cok kacmadiysa islem sinyali olabilir (pivot gecikmesine karsi)
+bullDivFresh = bullDiv and (close - low[prd]) <= divFresh * atr
+bearDivFresh = bearDiv and (high[prd] - close) <= divFresh * atr
+
+if showDivL and lvlN and bullDiv
+    line.new(plPrevBar, plPrevObv, bar_index - prd, obvS[prd], color=cBull, width=2)
+    line.new(plPrevBar, plPrevLow, bar_index - prd, low[prd], color=cBull, width=2, force_overlay=true)
+if showDivL and lvlN and bearDiv
+    line.new(phPrevBar, phPrevObv, bar_index - prd, obvS[prd], color=cBear, width=2)
+    line.new(phPrevBar, phPrevHigh, bar_index - prd, high[prd], color=cBear, width=2, force_overlay=true)
+
+// ═════════════════════════ 3) Volatilite sikismasi (fiyat) + OBV birikimi
+basis   = ta.sma(close, bbLen)
+dev     = bbMult * ta.stdev(close, bbLen)
+bbw     = basis != 0 ? 2 * dev / basis * 100 : na
+bbwRank = ta.percentrank(bbw, sqLookback)
+squeeze = bbwRank < sqPct
+sqStartRaw = squeeze and not squeeze[1]
+sqFireRaw  = not squeeze and squeeze[1]
+var float obvSqStart = na
+if sqStartRaw
+    obvSqStart := obvS
+sqAccum  = obvS > obvSqStart
+sqBars   = ta.barssince(squeeze)
+sqNow    = squeeze or sqBars <= sqWindow
+squeezeStart = cf and sqStartRaw
+fireUp   = cf and sqFireRaw and close > basis
+fireDn   = cf and sqFireRaw and close <= basis
+fireUpStrong = fireUp and obvS > obvEma and sqAccum
+fireDnStrong = fireDn and obvS < obvEma and not sqAccum
+
+// ═════════════════════════ 4) Verimli soguma
+hiOff = -ta.highestbars(high, coolLen)
+float pRetr = na
+float oRetr = na
+bool  inCool   = false
+bool  coolEff  = false
+bool  coolWeak = false
+int   legId    = na
+if hiOff >= 2 and hiOff <= coolLen - 4
+    float pk    = high[hiOff]
+    float lg    = pk
+    int   lgOff = hiOff
+    for i = hiOff + 1 to coolLen - 1
+        if low[i] < lg
+            lg    := low[i]
+            lgOff := i
+    if lgOff - hiOff >= 3
+        float oPk  = obvS[hiOff]
+        float vImp = 0.0
+        for i = hiOff to lgOff
+            oPk  := math.max(oPk, obvS[i])
+            vImp += nz(volume[i])
+        vImp := vImp / (lgOff - hiOff + 1)
+        float vPb = 0.0
+        for i = 0 to hiOff - 1
+            vPb += nz(volume[i])
+        vPb := vPb / hiOff
+        float pRise = pk - lg
+        float oRise = oPk - obvS[lgOff]
+        if pRise >= minImpAtr * atr and oRise > 0
+            pRetr    := 100 * (pk - close) / pRise
+            oRetr    := 100 * (oPk - obvS) / oRise
+            inCool   := pRetr >= coolMin and pRetr <= coolMax
+            coolEff  := inCool and oRetr <= pRetr * effRatio and (not useVolCool or vPb < vImp)
+            coolWeak := inCool and oRetr > pRetr
+            legId    := bar_index - hiOff
+
+var int lastEffLeg  = na
+var int lastWeakLeg = na
+var int lastContLeg = na
+coolEffSig  = false
+coolWeakSig = false
+coolCont    = false
+if cf and coolEff and (na(lastEffLeg) or legId != lastEffLeg)
+    coolEffSig := true
+    lastEffLeg := legId
+if cf and coolWeak and (na(lastWeakLeg) or legId != lastWeakLeg)
+    coolWeakSig := true
+    lastWeakLeg := legId
+prevLeg = legId[1]
+if cf and coolEff[1] and close > high[1] and obvS > obvS[1] and (na(lastContLeg) or prevLeg != lastContLeg)
+    coolCont    := true
+    lastContLeg := prevLeg
+
+// ═════════════════════════ 5) Sisme ve kapitulasyon
+emaP     = ta.ema(close, stretchLen)
+stretch  = atr > 0 ? (close - emaP) / atr : 0.0
+obvMean  = ta.sma(obvS, zLen)
+obvSd    = ta.stdev(obvS, zLen)
+obvZ     = obvSd > 0 ? (obvS - obvMean) / obvSd : 0.0
+volAvg   = ta.sma(volume, 20)
+volSpike = volume > volMult * volAvg
+swell    = stretch > stretchThr and (obvZ > zThr or volSpike)
+capit    = stretch < -stretchThr and volSpike and close < open
+swellSig = cf and swell and not swell[1]
+capitSig = cf and capit and not capit[1]
+
+// ═════════════════════════ 6) OBV oncu kirilim / hacimsiz zirve
+hiP = ta.highest(high, nh)[1]
+loP = ta.lowest(low, nh)[1]
+hiO = ta.highest(obvS, nh)[1]
+loO = ta.lowest(obvS, nh)[1]
+leadUp = obvS > hiO and high <= hiP
+leadDn = obvS < loO and low >= loP
+hollow = high > hiP and obvS < hiO and obvS < obvEma
+leadUpSig = cf and showLead and leadUp and not leadUp[1]
+leadDnSig = cf and showLead and leadDn and not leadDn[1]
+hollowSig = cf and showHollow and hollow and not hollow[1]
+
+// ═════════════════════════ 7) AL / SAT SKOR SISTEMI
+// BAGLAM (-5..+5) = alan trendi (±1) + OBV/EMA (±1) + fiyat/EMA (±1) + ust zaman dilimi OBV oyu (-2..+2)
+// TETIKLEYICI: trend-takipci (kirilim, soguma-devam, guclu patlama, oncu) veya donus (taze uyumsuzluk, hacimsiz zirve)
+// VETO: sisme, yakin zamanda hacimsiz zirve, yatay piyasa (ADX, sadece trend-takipciler icin)
+emaTr = ta.ema(close, trEmaLen)
+[diP, diM, adxV] = ta.dmi(adxLen, adxLen)
+trendy = adxV >= adxMin
+
+f_obvUp(string tf) =>
+    request.security(syminfo.tickerid, tf, (ta.obv > ta.ema(ta.obv, obvSigLen))[1], lookahead=barmerge.lookahead_on)
+f_vote(string tf, bool up) =>
+    timeframe.in_seconds(tf) > timeframe.in_seconds() ? (up ? 1 : -1) : 0
+
+u1 = f_obvUp(tf1)
+u2 = f_obvUp(tf2)
+u3 = f_obvUp(tf3)
+u4 = f_obvUp(tf4)
+v1 = f_vote(tf1, u1)
+v2 = f_vote(tf2, u2)
+v3 = f_vote(tf3, u3)
+v4 = f_vote(tf4, u4)
+htfN   = math.abs(v1) + math.abs(v2) + math.abs(v3) + math.abs(v4)
+htfS   = htfN > 0 ? math.round((v1 + v2 + v3 + v4) / htfN * 2.0) : 0
+
+fldS = fieldUp ? 1 : fieldDn ? -1 : 0
+obvP = obvS > obvEma ? 1 : -1
+prcP = close > emaTr ? 1 : -1
+ctx  = fldS + obvP + prcP + htfS
+
+hollowRec = nz(ta.barssince(hollow), 999) <= 3
+
+trendTrigL = resBreak or coolCont or fireUpStrong or leadUpSig
+trendTrigS = supBreak or fireDnStrong or leadDnSig or coolWeakSig
+revTrigL   = bullDivFresh
+revTrigS   = bearDivFresh or hollowSig
+
+okTrendL = trendTrigL and ctx >= minCtx and trendy
+okRevL   = revTrigL and ctx >= revLimit and obvS > obvEma
+okTrendS = trendTrigS and ctx <= -minCtx and trendy
+okRevS   = revTrigS and ctx <= -revLimit and obvS < obvEma
+
+buyRaw  = cf and (okTrendL or okRevL) and not swell and not hollowRec
+sellRaw = cf and (okTrendS or okRevS) and not capit
+bothRaw = buyRaw and sellRaw
+
+// Tetikleyici kimligi: 1 Kirilim, 2 Uyumsuzluk, 3 Soguma, 4 Patlama, 5 Oncu, 6 Hacimsiz
+int trigL = okTrendL ? (resBreak ? 1 : coolCont ? 3 : fireUpStrong ? 4 : 5) : okRevL ? 2 : 0
+int trigS = okTrendS ? (supBreak ? 1 : coolWeakSig ? 3 : fireDnStrong ? 4 : 5) : okRevS ? (bearDivFresh ? 2 : 6) : 0
+
+var int side    = 0
+var int lastBuy = na
+var int lastSell = na
+buySig  = buyRaw and not bothRaw and side != 1 and (na(lastBuy) or bar_index - lastBuy >= cdBars)
+sellSig = sellRaw and not bothRaw and side != -1 and (na(lastSell) or bar_index - lastSell >= cdBars)
+if buySig
+    lastBuy := bar_index
+if sellSig
+    lastSell := bar_index
+
+// ═════════════════════════ 8) Stop / hedef + ic backtest (simulasyon)
+// Ayni barda hem stop hem hedef degerse STOP varsayilir (muhafazakar). Giris: sinyal barinin kapanisi.
+lowL = ta.lowest(low, stopLB)
+hiL  = ta.highest(high, stopLB)
+
+var float eEntry = na
+var float eStop  = na
+var float eTp    = na
+var float eRisk  = na
+var int   eBar   = na
+var int   eTrig  = 0
+var int   nTr    = 0
+var int   nWin   = 0
+var float sumR   = 0.0
+var float grossW = 0.0
+var float grossL = 0.0
+var array<int>   trN = array.new<int>(7, 0)
+var array<int>   trW = array.new<int>(7, 0)
+var array<float> trR = array.new<float>(7, 0.0)
+
+bool xTP = false
+bool xSL = false
+bool xOt = false
+bool opened = false
+if barstate.isconfirmed
+    if side != 0 and bar_index > eBar
+        float rres = na
+        if side == 1
+            if low <= eStop
+                rres := -1.0
+                xSL := true
+            else if high >= eTp
+                rres := rrT
+                xTP := true
+            else if sellSig or bar_index - eBar >= maxHold
+                rres := (close - eEntry) / eRisk
+                xOt := true
+        else
+            if high >= eStop
+                rres := -1.0
+                xSL := true
+            else if low <= eTp
+                rres := rrT
+                xTP := true
+            else if buySig or bar_index - eBar >= maxHold
+                rres := (eEntry - close) / eRisk
+                xOt := true
+        if not na(rres)
+            rres -= costPct / 100.0 * eEntry / eRisk
+            nTr += 1
+            sumR += rres
+            if rres > 0
+                nWin += 1
+                grossW += rres
+            else
+                grossL += -rres
+            if eTrig >= 1
+                array.set(trN, eTrig, array.get(trN, eTrig) + 1)
+                array.set(trR, eTrig, array.get(trR, eTrig) + rres)
+                if rres > 0
+                    array.set(trW, eTrig, array.get(trW, eTrig) + 1)
+            side := 0
+    if side == 0
+        if buySig
+            float dist = math.max(minStopAtr * atr, math.min(close - (lowL - stopBuf * atr), maxStopAtr * atr))
+            side   := 1
+            eEntry := close
+            eRisk  := dist
+            eStop  := close - dist
+            eTp    := close + rrT * dist
+            eBar   := bar_index
+            eTrig  := trigL
+            opened := true
+        else if sellSig and allowShort
+            float dist = math.max(minStopAtr * atr, math.min((hiL + stopBuf * atr) - close, maxStopAtr * atr))
+            side   := -1
+            eEntry := close
+            eRisk  := dist
+            eStop  := close + dist
+            eTp    := close - rrT * dist
+            eBar   := bar_index
+            eTrig  := trigS
+            opened := true
+
+// ═════════════════════════ Cizimler (OBV paneli)
+colO = obvS > obvEma ? cUp : cDn
+pO = plot(obvS, "OBV", color=colO, linewidth=2)
+pE = plot(obvEma, "OBV EMA", color=cGry)
+fill(pO, pE, color=obvS > obvEma ? color.new(cUp, 85) : color.new(cDn, 85), title="OBV / EMA dolgu")
+bgcolor(squeeze and lvlN ? color.new(cSq, 85) : na, title="Sıkışma bölgesi")
+bgcolor(lvlA ? (coolEff ? color.new(cCool, 88) : coolWeak ? color.new(cWeak, 88) : na) : na, title="Soğuma bölgesi")
+
+// Ana sinyaller (her yogunlukta)
+plotshape(buySig, "AL", shape.labelup, location.bottom, color.new(color.green, 0), text="AL", textcolor=color.white, size=size.small)
+plotshape(sellSig, "SAT", shape.labeldown, location.top, color.new(color.red, 0), text="SAT", textcolor=color.white, size=size.small)
+
+// Normal
+plotshape(lvlN and bullDiv, "Boğa uyumsuzluğu", shape.labelup, location.bottom, cBull, text="Boğa", textcolor=color.white, offset=-prd, size=size.tiny)
+plotshape(lvlN and bearDiv, "Ayı uyumsuzluğu", shape.labeldown, location.top, cBear, text="Ayı", textcolor=color.white, offset=-prd, size=size.tiny)
+plotshape(lvlN and resBreak, "OBV direnç kırılımı", shape.arrowup, location.bottom, cUp, text="KIRILIM", textcolor=cUp, size=size.small)
+plotshape(lvlN and supBreak, "OBV destek kırılımı", shape.arrowdown, location.top, cDn, text="KIRILDI", textcolor=cDn, size=size.small)
+plotshape(lvlN and fireUp, "Sıkışma bozuldu yukarı", shape.flag, location.bottom, fireUpStrong ? cUp : color.orange, text="PATLAMA↑", textcolor=color.orange, size=size.tiny)
+plotshape(lvlN and fireDn, "Sıkışma bozuldu aşağı", shape.flag, location.top, color.orange, text="PATLAMA↓", textcolor=color.orange, size=size.tiny)
+plotshape(lvlN and coolCont, "Soğuma sonrası devam", shape.triangleup, location.bottom, cCool, text="S-DEVAM", textcolor=cCool, size=size.small)
+plotshape(lvlN and swellSig, "Şişme", shape.diamond, location.top, cSwl, text="ŞİŞME", textcolor=cSwl, size=size.tiny)
+plotshape(lvlN and capitSig, "Kapitülasyon", shape.diamond, location.bottom, cSwl, text="KAPİT.", textcolor=cSwl, size=size.tiny)
+plotshape(lvlN and hollowSig, "Hacimsiz zirve", shape.xcross, location.top, color.new(cWeak, 20), text="HACİMSİZ", textcolor=cWeak, size=size.tiny)
+
+// Tumu
+plotshape(lvlA and newLoLine, "Alt trend (destek) oluştu", shape.triangleup, location.bottom, color.lime, size=size.tiny)
+plotshape(lvlA and newHiLine, "Üst trend (direnç) oluştu", shape.triangledown, location.top, color.red, size=size.tiny)
+plotshape(lvlA and fieldUpStart, "OBV trend yukarı", shape.square, location.bottom, cUp, text="TREND↑", textcolor=cUp, size=size.tiny)
+plotshape(lvlA and fieldDnStart, "OBV trend aşağı", shape.square, location.top, cDn, text="TREND↓", textcolor=cDn, size=size.tiny)
+plotshape(lvlA and coolEffSig, "Verimli soğuma", shape.circle, location.bottom, cCool, text="SOĞUMA", textcolor=cCool, size=size.tiny)
+plotshape(lvlA and coolWeakSig, "Zayıf soğuma", shape.xcross, location.bottom, cWeak, text="ZAYIF", textcolor=cWeak, size=size.tiny)
+plotshape(lvlA and leadUpSig, "OBV öncü yukarı", shape.triangleup, location.bottom, color.new(cUp, 40), text="ÖNCÜ", textcolor=color.new(cUp, 40), size=size.tiny)
+plotshape(lvlA and leadDnSig, "OBV öncü aşağı", shape.triangledown, location.top, color.new(cDn, 40), text="ÖNCÜ", textcolor=color.new(cDn, 40), size=size.tiny)
+
+// ═════════════════════════ Fiyat grafigindeki isaretler
+plotshape(showOnPrice and buySig, "Fiyat: AL", shape.labelup, location.belowbar, color.new(color.green, 0), text="AL", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(showOnPrice and sellSig, "Fiyat: SAT", shape.labeldown, location.abovebar, color.new(color.red, 0), text="SAT", textcolor=color.white, size=size.normal, force_overlay=true)
+plotshape(showOnPrice and lvlN and bullDiv, "Fiyat: Boğa uyumsuzluğu", shape.labelup, location.belowbar, cBull, text="OBV Boğa", textcolor=color.white, offset=-prd, size=size.tiny, force_overlay=true)
+plotshape(showOnPrice and lvlN and bearDiv, "Fiyat: Ayı uyumsuzluğu", shape.labeldown, location.abovebar, cBear, text="OBV Ayı", textcolor=color.white, offset=-prd, size=size.tiny, force_overlay=true)
+plotshape(showOnPrice and lvlN and coolCont, "Fiyat: Soğuma sonrası devam", shape.triangleup, location.belowbar, cCool, text="S-DEVAM", textcolor=cCool, size=size.small, force_overlay=true)
+plotshape(showOnPrice and lvlN and swellSig, "Fiyat: Şişme", shape.diamond, location.abovebar, cSwl, text="ŞİŞME", textcolor=cSwl, size=size.tiny, force_overlay=true)
+plotshape(showOnPrice and lvlN and capitSig, "Fiyat: Kapitülasyon", shape.diamond, location.belowbar, cSwl, text="KAPİT.", textcolor=cSwl, size=size.tiny, force_overlay=true)
+plotshape(showOnPrice and lvlN and fireUpStrong, "Fiyat: Güçlü patlama yukarı", shape.flag, location.belowbar, cUp, text="PATLAMA↑", textcolor=cUp, size=size.tiny, force_overlay=true)
+plotshape(showOnPrice and lvlN and resBreak, "Fiyat: OBV direnç kırılımı", shape.arrowup, location.belowbar, cUp, size=size.tiny, force_overlay=true)
+
+// Acik islemin stop / hedef / giris cizgileri
+plot(showLevels and side != 0 ? eStop : na, "Stop", color=color.new(cDn, 0), style=plot.style_linebr, linewidth=1, force_overlay=true)
+plot(showLevels and side != 0 ? eTp : na, "Hedef", color=color.new(cUp, 0), style=plot.style_linebr, linewidth=1, force_overlay=true)
+plot(showLevels and side != 0 ? eEntry : na, "Giriş", color=color.new(cGry, 30), style=plot.style_linebr, linewidth=1, force_overlay=true)
+plotchar(showOnPrice and showLevels and xTP, "Hedef vuruldu", "✔", location.abovebar, cUp, size=size.tiny, force_overlay=true)
+plotchar(showOnPrice and showLevels and xSL, "Stop vuruldu", "✖", location.belowbar, cDn, size=size.tiny, force_overlay=true)
+
+// Veri penceresi icin
+plot(ctx, "Bağlam skoru", display=display.data_window)
+plot(adxV, "ADX", display=display.data_window)
+plot(pRetr, "Fiyat geri çekilmesi %", display=display.data_window)
+plot(oRetr, "OBV geri çekilmesi %", display=display.data_window)
+plot(obvZ, "OBV z-skoru", display=display.data_window)
+plot(stretch, "Fiyat uzaklığı (ATR)", display=display.data_window)
+
+// ═════════════════════════ Durum tablosu
+f_cell(table tb, int r, string k, string v, color vc) =>
+    table.cell(tb, 0, r, k, text_color=chart.fg_color, text_size=size.small, text_halign=text.align_left)
+    table.cell(tb, 1, r, v, text_color=vc, text_size=size.small, text_halign=text.align_left)
+
+f_htfTxt(string tf, int v) =>
+    v == 0 ? "- (grafikten küçük/eşit)" : (v > 0 ? "▲" : "▼")
+
+tblP = tblPos == "Sağ üst" ? position.top_right : tblPos == "Sağ alt" ? position.bottom_right : tblPos == "Sol üst" ? position.top_left : position.bottom_left
+var table tb = table.new(tblP, 2, 26, border_width=1, frame_color=color.new(cGry, 60), frame_width=1)
+
+if showTable and barstate.islast
+    table.set_position(tb, tblP)
+    string sideTxt = side == 1 ? "LONG açık" : side == -1 ? "SHORT açık" : "pozisyon yok"
+    f_cell(tb, 0, "OBV Pro v2", sideTxt, side == 1 ? cUp : side == -1 ? cDn : cGry)
+    f_cell(tb, 1, "Bağlam skoru", str.tostring(ctx) + " / ±5", ctx >= minCtx ? cUp : ctx <= -minCtx ? cDn : cGry)
+    f_cell(tb, 2, "Trend (tepe/dip)", fieldUp ? "YÜKSELEN" : fieldDn ? "DÜŞEN" : "BELİRSİZ", fieldUp ? cUp : fieldDn ? cDn : cGry)
+    f_cell(tb, 3, "OBV / EMA", obvS > obvEma ? "üstünde ▲" : "altında ▼", obvS > obvEma ? cUp : cDn)
+    f_cell(tb, 4, "Fiyat / EMA" + str.tostring(trEmaLen), close > emaTr ? "üstünde ▲" : "altında ▼", close > emaTr ? cUp : cDn)
+    f_cell(tb, 5, "ADX (rejim)", str.tostring(adxV, "#.0") + (trendy ? "  trend" : "  YATAY"), trendy ? cUp : cWeak)
+    f_cell(tb, 6, "OBV z-skoru", str.tostring(obvZ, "#.0"), obvZ > zThr ? cSwl : chart.fg_color)
+    f_cell(tb, 7, "Sıkışma", squeeze ? (sqAccum ? "AKTİF - birikim" : "AKTİF - dağıtım") : "-", squeeze ? (sqAccum ? cUp : cDn) : cGry)
+    string coolTxt = coolEff ? "VERİMLİ" : coolWeak ? "ZAYIF" : inCool ? "normal" : "-"
+    if inCool
+        coolTxt += " (fiyat %" + str.tostring(pRetr, "#") + " / OBV %" + str.tostring(oRetr, "#") + ")"
+    f_cell(tb, 8, "Soğuma", coolTxt, coolEff ? cCool : coolWeak ? cWeak : cGry)
+    f_cell(tb, 9, "Fiyat uzaklığı", str.tostring(stretch, "#.0") + " ATR" + (swell ? "  ŞİŞME" : ""), swell ? cSwl : chart.fg_color)
+    f_cell(tb, 10, tf1 + " OBV", f_htfTxt(tf1, v1), v1 > 0 ? cUp : v1 < 0 ? cDn : cGry)
+    f_cell(tb, 11, tf2 + " OBV", f_htfTxt(tf2, v2), v2 > 0 ? cUp : v2 < 0 ? cDn : cGry)
+    f_cell(tb, 12, tf3 + " OBV", f_htfTxt(tf3, v3), v3 > 0 ? cUp : v3 < 0 ? cDn : cGry)
+    f_cell(tb, 13, tf4 + " OBV", f_htfTxt(tf4, v4), v4 > 0 ? cUp : v4 < 0 ? cDn : cGry)
+    // ---- ic backtest
+    float wr = nTr > 0 ? 100.0 * nWin / nTr : na
+    float pf = grossL > 0 ? grossW / grossL : na
+    f_cell(tb, 14, "— Simülasyon —", "(son " + str.tostring(calcBars) + " bar, maliyet dahil)", cGry)
+    f_cell(tb, 15, "İşlem sayısı", str.tostring(nTr), nTr >= 30 ? chart.fg_color : cWeak)
+    f_cell(tb, 16, "Kazanma oranı", nTr > 0 ? str.tostring(wr, "#.0") + " %" : "-", wr >= 100.0 / (1.0 + rrT) ? cUp : cDn)
+    f_cell(tb, 17, "Ort. R / Toplam R", nTr > 0 ? str.tostring(sumR / nTr, "#.00") + " / " + str.tostring(sumR, "#.0") : "-", sumR > 0 ? cUp : cDn)
+    f_cell(tb, 18, "Profit factor", na(pf) ? "-" : str.tostring(pf, "#.00"), pf > 1.2 ? cUp : cDn)
+    string[] names = array.from("", "Kırılım", "Uyumsuzluk", "Soğuma", "Patlama", "Öncü", "Hacimsiz")
+    for i = 1 to 6
+        int n = array.get(trN, i)
+        string txt = "-"
+        color tc = cGry
+        if showTrStats and n > 0
+            float r = array.get(trR, i)
+            txt := str.tostring(n) + " işlem  %" + str.tostring(100.0 * array.get(trW, i) / n, "#") + "  " + str.tostring(r / n, "#.00") + "R"
+            tc := r > 0 ? cUp : cDn
+        f_cell(tb, 18 + i, "  " + array.get(names, i), showTrStats ? txt : "", tc)
+    if noVol
+        f_cell(tb, 25, "UYARI", "Bu sembolde hacim verisi yok!", cDn)
+    else if syminfo.type == "forex" or syminfo.type == "cfd"
+        f_cell(tb, 25, "UYARI", "Tick hacmi: OBV güvenilirliği düşük", cWeak)
+    else if nTr < 30
+        f_cell(tb, 25, "Not", "Örneklem az (<30): sonuçlara güvenme", cWeak)
+
+// ═════════════════════════ Alarmlar (alertcondition)
+divNow    = bullDiv or bearDiv
+trendNow  = newLoLine or newHiLine
+alertcondition(buySig, "AL sinyali", "OBV Pro v2: AL (skor tetikleyici + bağlam onaylı) — {{ticker}} {{interval}}")
+alertcondition(sellSig, "SAT sinyali", "OBV Pro v2: SAT / azalt — {{ticker}} {{interval}}")
+alertcondition(squeezeStart, "Sıkışma başladı", "OBV Pro: volatilite sıkışması başladı — {{ticker}} {{interval}}")
+alertcondition(fireUp or fireDn, "Sıkışma bozuldu", "OBV Pro: sıkışma bozuldu, hareket başlıyor — {{ticker}} {{interval}}")
+alertcondition(fireUpStrong, "Güçlü patlama yukarı (OBV onaylı)", "OBV Pro: sıkışma yukarı bozuldu, OBV birikim onaylı — {{ticker}} {{interval}}")
+alertcondition(newLoLine, "OBV alt trend (destek) oluştu", "OBV Pro: OBV destek çizgisi oluştu — {{ticker}} {{interval}}")
+alertcondition(newHiLine, "OBV üst trend (direnç) oluştu", "OBV Pro: OBV direnç çizgisi oluştu — {{ticker}} {{interval}}")
+alertcondition(resBreak, "OBV direnç kırılımı", "OBV Pro: OBV direnç çizgisini yukarı kırdı — {{ticker}} {{interval}}")
+alertcondition(supBreak, "OBV destek kırılımı", "OBV Pro: OBV destek çizgisini aşağı kırdı — {{ticker}} {{interval}}")
+alertcondition(fieldUpStart, "OBV trend yukarı döndü", "OBV Pro: OBV tepe ve dipleri yükseliyor — {{ticker}} {{interval}}")
+alertcondition(fieldDnStart, "OBV trend aşağı döndü", "OBV Pro: OBV tepe ve dipleri düşüyor — {{ticker}} {{interval}}")
+alertcondition(bullDiv, "OBV boğa uyumsuzluğu", "OBV Pro: OBV boğa uyumsuzluğu — {{ticker}} {{interval}}")
+alertcondition(bearDiv, "OBV ayı uyumsuzluğu", "OBV Pro: OBV ayı uyumsuzluğu — {{ticker}} {{interval}}")
+alertcondition(divNow and sqNow, "Uyumsuzluk + sıkışma", "OBV Pro: OBV uyumsuzluk + sıkışma birlikte — {{ticker}} {{interval}}")
+alertcondition(trendNow and sqNow, "Trend + sıkışma", "OBV Pro: OBV trend + sıkışma birlikte — {{ticker}} {{interval}}")
+alertcondition(coolEffSig, "Verimli soğuma başladı", "OBV Pro: verimli soğuma (OBV az geri veriyor) — {{ticker}} {{interval}}")
+alertcondition(coolCont, "Soğuma sonrası devam", "OBV Pro: verimli soğuma bitti, yükseliş devam — {{ticker}} {{interval}}")
+alertcondition(coolWeakSig, "Zayıf soğuma (dağıtım riski)", "OBV Pro: zayıf soğuma, OBV fiyattan hızlı düşüyor — {{ticker}} {{interval}}")
+alertcondition(swellSig, "Şişme (aşırı ısınma)", "OBV Pro: şişme — fiyat ortalamadan çok uzak + OBV/hacim patlaması — {{ticker}} {{interval}}")
+alertcondition(capitSig, "Kapitülasyon", "OBV Pro: kapitülasyon — sert düşüş + hacim patlaması — {{ticker}} {{interval}}")
+alertcondition(leadUpSig, "OBV öncü yukarı", "OBV Pro: OBV fiyattan önce yeni zirve yaptı — {{ticker}} {{interval}}")
+alertcondition(hollowSig, "Hacimsiz zirve", "OBV Pro: fiyat yeni zirve, OBV onaylamıyor — {{ticker}} {{interval}}")
+
+// ═════════════════════════ alert(): o barda olan her seyi tek mesajda topla ("Any alert() function call")
+f_add(string s, bool c, string t) =>
+    c ? (s == "" ? t : s + " + " + t) : s
+
+if useAlertFn and barstate.isconfirmed
+    string m = ""
+    string lv = ""
+    if opened
+        lv := " [giriş " + str.tostring(eEntry, format.mintick) + " stop " + str.tostring(eStop, format.mintick) + " hedef " + str.tostring(eTp, format.mintick) + "]"
+    m := f_add(m, buySig, "AL (bağlam " + str.tostring(ctx) + ")" + (side == 1 ? lv : ""))
+    m := f_add(m, sellSig, "SAT/azalt (bağlam " + str.tostring(ctx) + ")" + (side == -1 ? lv : ""))
+    m := f_add(m, bullDiv, "OBV boğa uyumsuzluğu (pivot " + str.tostring(prd) + " bar önce)")
+    m := f_add(m, bearDiv, "OBV ayı uyumsuzluğu (pivot " + str.tostring(prd) + " bar önce)")
+    m := f_add(m, resBreak, "OBV direnç kırılımı")
+    m := f_add(m, supBreak, "OBV destek kırılımı")
+    m := f_add(m, newLoLine, "OBV destek çizgisi")
+    m := f_add(m, newHiLine, "OBV direnç çizgisi")
+    m := f_add(m, fieldUpStart, "OBV trend yukarı")
+    m := f_add(m, fieldDnStart, "OBV trend aşağı")
+    m := f_add(m, squeezeStart, "sıkışma başladı")
+    m := f_add(m, fireUp, fireUpStrong ? "sıkışma YUKARI bozuldu (OBV birikim onaylı)" : "sıkışma yukarı bozuldu")
+    m := f_add(m, fireDn, "sıkışma aşağı bozuldu")
+    m := f_add(m, coolEffSig, "verimli soğuma (fiyat %" + str.tostring(pRetr, "#") + " / OBV %" + str.tostring(oRetr, "#") + ")")
+    m := f_add(m, coolCont, "soğuma sonrası devam")
+    m := f_add(m, coolWeakSig, "zayıf soğuma")
+    m := f_add(m, swellSig, "ŞİŞME (" + str.tostring(stretch, "#.0") + " ATR)")
+    m := f_add(m, capitSig, "kapitülasyon")
+    m := f_add(m, leadUpSig, "OBV öncü yukarı")
+    m := f_add(m, leadDnSig, "OBV öncü aşağı")
+    m := f_add(m, hollowSig, "hacimsiz zirve")
+    if m != "" and not squeezeStart and sqNow and (divNow or trendNow)
+        m += " + sıkışma (aktif)"
+    if m != ""
+        alert("DİKKAT — " + m + " — " + syminfo.ticker + " " + timeframe.period + " | fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
