@@ -220,7 +220,10 @@ else if t4 == -1
 else
     plan := "4H yön net değil → işlem yok, bekle."
 
+string verdict = t4 == 1 ? (swUp ? (c15Up ? "🟡 AL HAZIRLANIYOR – 5m tetik bekle" : "🟡 AL KURULUMU başladı – 15m onay bekle") : "🟢 YÖN: AL (sadece long ara) – henüz giriş yok") : t4 == -1 ? (swDn ? (c15Dn ? "🟡 SAT HAZIRLANIYOR – 5m tetik bekle" : "🟡 SAT KURULUMU başladı – 15m onay bekle") : "🔴 YÖN: SAT (sadece short ara) – henüz giriş yok") : "⚪ BEKLE – işlem yok"
+
 string rep = "📊 4H RAPOR  " + syminfo.ticker + "\n" +
+     "KARAR: " + verdict + "\n" +
      "Fiyat: " + f_px(close) + "\n" +
      "1) 4H yön: " + dirTxt + (pdTxt == "" ? "" : " | " + pdTxt) + "\n" +
      "   Son yapı: " + f_evTxt(ev4) + " (" + f_ago(evT4) + ")\n" +

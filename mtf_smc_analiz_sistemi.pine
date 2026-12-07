@@ -487,6 +487,34 @@ if sigL
 if sigS
     f_draw(false, close, slS, f_nearBelow(close, eql1, sl1, sl4), scoreS)
 
+// --- Net AL / SAT alarm mesajları (alarm koşulu: "alert() işlev çağrılarının herhangi biri") ---
+if sigL
+    float rL = close - slL
+    float tp1m = f_nearAbove(close, eqh1, sh1, sh4)
+    alert("🟢 AL (LONG) " + syminfo.ticker + "  skor " + str.tostring(scoreL) + "/6\n" +
+         "Giriş: " + str.tostring(close, format.mintick) + "\n" +
+         "Stop: " + str.tostring(slL, format.mintick) + "\n" +
+         "TP1: " + str.tostring(na(tp1m) ? close + rL : tp1m, format.mintick) + "\n" +
+         "TP2: " + str.tostring(close + rr * rL, format.mintick) + " (" + str.tostring(rr, "#.#") + "R)\n" +
+         "Önce grafiği kontrol et, haber/spread bak.", alert.freq_once_per_bar_close)
+if sigS
+    float rS = slS - close
+    float tp1n = f_nearBelow(close, eql1, sl1, sl4)
+    alert("🔴 SAT (SHORT) " + syminfo.ticker + "  skor " + str.tostring(scoreS) + "/6\n" +
+         "Giriş: " + str.tostring(close, format.mintick) + "\n" +
+         "Stop: " + str.tostring(slS, format.mintick) + "\n" +
+         "TP1: " + str.tostring(na(tp1n) ? close - rS : tp1n, format.mintick) + "\n" +
+         "TP2: " + str.tostring(close - rr * rS, format.mintick) + " (" + str.tostring(rr, "#.#") + "R)\n" +
+         "Önce grafiği kontrol et, haber/spread bak.", alert.freq_once_per_bar_close)
+
+// Kurulum olgunlaşıyor: süpürme + 15m onay tamam, sadece 5m tetik eksik
+bool setupL = biasL and sweepL and c15L and inSess and not newsBlock and ltfOk
+bool setupS = biasS and sweepS and c15S and inSess and not newsBlock and ltfOk
+if setupL and not setupL[1] and not readyL and barstate.isconfirmed
+    alert("🟡 AL kurulumu olgunlaşıyor " + syminfo.ticker + ": 4H yön ▲, 1H süpürme ✓, 15m onay ✓ → 5m BOS/ChoCH tetiğini bekle", alert.freq_once_per_bar_close)
+if setupS and not setupS[1] and not readyS and barstate.isconfirmed
+    alert("🟡 SAT kurulumu olgunlaşıyor " + syminfo.ticker + ": 4H yön ▼, 1H süpürme ✓, 15m onay ✓ → 5m BOS/ChoCH tetiğini bekle", alert.freq_once_per_bar_close)
+
 plotshape(sigL, "LONG", style=shape.triangleup,   location=location.belowbar, color=color.lime, size=size.small)
 plotshape(sigS, "SHORT", style=shape.triangledown, location=location.abovebar, color=color.red,  size=size.small)
 

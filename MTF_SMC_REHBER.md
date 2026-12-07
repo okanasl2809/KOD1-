@@ -78,3 +78,10 @@ Kurulum skoru /6: yön, süpürme, POI teması, Discount/Premium, 15m onay, teti
 3. Her 4H mum açılışında rapor gelir: yön, Premium/Discount, 1H alt/üst likidite, son süpürme, 15m yapı, "şimdi ne bekliyorum" planı ve yaklaşan haber.
 4. Ayrıca 4H yön değişince ve 1H likidite süpürülünce ayrı bildirim gelir (ayarlardan kapatılabilir).
 Not: Alarm tek bir sembol için kurulur; XAUUSD için bir, başka sembol için ayrı alarm gerekir.
+
+## 9. AL / SAT bildirimleri
+- **Rapor göstergesi:** Her mesajın başında `KARAR:` satırı gelir: `⚪ BEKLE`, `🟢 YÖN: AL`, `🔴 YÖN: SAT`, `🟡 AL/SAT KURULUMU başladı` veya `🟡 HAZIRLANIYOR`.
+- **Giriş göstergesi** (`mtf_smc_analiz_sistemi.pine`), alarm koşulu "alert() işlev çağrılarının herhangi biri":
+  - `🟡 AL/SAT kurulumu olgunlaşıyor`: süpürme + 15m onay tamam, sadece 5m tetik eksik. Grafiğe bak.
+  - `🟢 AL (LONG)` / `🔴 SAT (SHORT)`: giriş, stop, TP1, TP2 ve skor ile birlikte gelir.
+- Tek alarm yeterli: giriş göstergesinde "alert() işlev çağrılarının herhangi biri"ni seç. Eski LONG/SHORT `alertcondition` seçenekleri de durur ama mesajı kısadır.
