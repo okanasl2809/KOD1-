@@ -350,6 +350,18 @@ if swHEvt
 else if not na(swHExt) and not na(swHT) and time - swHT <= sweepWin * chartMs
     swHExt := math.max(swHExt, high)
 
+// Süpürmenin ucu sonradan kırılırsa süpürme "sahte" sayılır, kurulum iptal
+var bool failL = false
+var bool failH = false
+if swLEvt
+    failL := false
+else if not na(swLT) and not na(swLExt[1]) and time - swLT <= sweepWin * chartMs and low < swLExt[1]
+    failL := true
+if swHEvt
+    failH := false
+else if not na(swHT) and not na(swHExt[1]) and time - swHT <= sweepWin * chartMs and high > swHExt[1]
+    failH := true
+
 int bsSwL = ta.barssince(swLEvt)
 int bsSwH = ta.barssince(swHEvt)
 
@@ -388,7 +400,7 @@ int symNews = netUsd * symSign
 // ============================== SİNYAL MANTIĞI ==============================
 // --- LONG ---
 bool biasL  = onlyHtf ? t4 == 1 : t4 != -1
-bool sweepL = not na(bsSwL) and bsSwL <= sweepWin
+bool sweepL = not na(bsSwL) and bsSwL <= sweepWin and not failL
 bool poiL   = not na(bsPoiBull) and bsPoiBull <= poiWin
 float eq4   = (sh4 + sl4) / 2
 bool discL  = not na(eq4) and close < eq4
@@ -403,7 +415,7 @@ bool readyL = biasL and sweepL and c15L and trigL and slOkL and (not reqPoi or p
 
 // --- SHORT ---
 bool biasS  = onlyHtf ? t4 == -1 : t4 != 1
-bool sweepS = not na(bsSwH) and bsSwH <= sweepWin
+bool sweepS = not na(bsSwH) and bsSwH <= sweepWin and not failH
 bool poiS   = not na(bsPoiBear) and bsPoiBear <= poiWin
 bool discS  = not na(eq4) and close > eq4
 bool c15S   = (ev15 == -2 or (not strictChoch and ev15 == -1)) and not na(evT15) and time - evT15 <= confWin * ms15
@@ -489,8 +501,62 @@ if sigL
 if sigS
     f_draw(false, close, slS, f_nearBelow(close, eql1, sl1, sl4), scoreS)
 
-plotshape(sigL, "LONG", style=shape.triangleup,   location=location.belowbar, color=color.lime, size=size.small)
-plotshape(sigS, "SHORT", style=shape.triangledown, location=location.abovebar, color=color.red,  size=size.small)
+// --- Net AL / SAT alarm mesajları (alarm koşulu: "alert() işlev çağrılarının herhangi biri") ---
+if sigL
+    float rL = close - slL
+    float tp1m = f_nearAbove(close, eqh1, sh1, sh4)
+    alert("🟢 AL (LONG) " + syminfo.ticker + "  skor " + str.tostring(scoreL) + "/6\n" +
+         "Giriş: " + str.tostring(close, format.mintick) + "\n" +
+         "Stop: " + str.tostring(slL, format.mintick) + "\n" +
+         "TP1: " + str.tostring(na(tp1m) ? close + rL : tp1m, format.mintick) + "\n" +
+         "TP2: " + str.tostring(close + rr * rL, format.mintick) + " (" + str.tostring(rr, "#.#") + "R)\n" +
+         "Önce grafiği kontrol et, haber/spread bak.", alert.freq_once_per_bar_close)
+if sigS
+    float rS = slS - close
+    float tp1n = f_nearBelow(close, eql1, sl1, sl4)
+    alert("🔴 SAT (SHORT) " + syminfo.ticker + "  skor " + str.tostring(scoreS) + "/6\n" +
+         "Giriş: " + str.tostring(close, format.mintick) + "\n" +
+         "Stop: " + str.tostring(slS, format.mintick) + "\n" +
+         "TP1: " + str.tostring(na(tp1n) ? close - rS : tp1n, format.mintick) + "\n" +
+         "TP2: " + str.tostring(close - rr * rS, format.mintick) + " (" + str.tostring(rr, "#.#") + "R)\n" +
+         "Önce grafiği kontrol et, haber/spread bak.", alert.freq_once_per_bar_close)
+
+// ============================== AŞAMA SİSTEMİ ===============================
+// Resimdeki sıra: 4H Yön → 1H Likidite → 15m BOS/ChoCH → 5m Place trade
+int side = t4 == 1 ? 1 : t4 == -1 ? -1 : 0
+bool s1 = side != 0
+bool s2 = side == 1 ? sweepL : side == -1 ? sweepS : false
+bool s3 = s2 and (side == 1 ? c15L : c15S)
+bool s4 = s3 and (side == 1 ? trigL : trigS)
+int stage = s4 ? 4 : s3 ? 3 : s2 ? 2 : s1 ? 1 : 0
+
+string sName = side == 1 ? "AL" : "SAT"
+string dirWord = side == 1 ? "YÜKSELİŞ ▲" : "DÜŞÜŞ ▼"
+string liqName = side == 1 ? "alt likidite (SSL)" : "üst likidite (BSL)"
+float liqNow = side == 1 ? f_nearBelow(close, eql1, sl1, sl4) : f_nearAbove(close, eqh1, sh1, sh4)
+string swKindNow = side == 1 ? swLKind : swHKind
+float planSl = side == 1 ? swLExt - slBuf * a5 : swHExt + slBuf * a5
+
+string chk = (s1 ? "✅" : "⬜") + " 4H Yön: " + (side == 0 ? "net değil" : dirWord) + "\n" +
+     (s2 ? "✅" : "⬜") + " 1H Likidite: " + (s2 ? liqName + " süpürüldü (" + swKindNow + ")" : liqName + " süpürmesi bekleniyor @" + str.tostring(liqNow, format.mintick)) + "\n" +
+     (s3 ? "✅" : "⬜") + " 15m Onay: " + (s3 ? f_evTxt(ev15) : "BOS/ChoCH bekleniyor") + "\n" +
+     (s4 ? "✅" : "⬜") + " 5m Tetik: " + (s4 ? f_evTxt(ev5) : "bekleniyor")
+string bonus = "Bonus: " + ((side == 1 ? discL : discS) ? "uygun bölge ✓" : "uygun bölge değil ✗") + " | OB/FVG teması " + ((side == 1 ? poiL : poiS) ? "✓" : "yok")
+
+string title = stage == 1 ? "⚪ AŞAMA 1/4 – YÖN BELLİ: " + sName + " ara" : stage == 2 ? "🟡 AŞAMA 2/4 – LİKİDİTE ALINDI: " + sName + " kurulumu başladı" : "🟠 AŞAMA 3/4 – 15m ONAY GELDİ: " + sName + " hazırlanıyor"
+string todo = stage == 1 ? "NE YAP: Henüz işlem yok. 1H grafikte " + liqName + " süpürülmesini izle." : stage == 2 ? "NE YAP: 15m grafiğe geç ve BOS/ChoCH bekle. Henüz girme." : "NE YAP: 5m grafiğe geç, 5m BOS/ChoCH kapanışını bekle. Planlanan stop: " + str.tostring(planSl, format.mintick) + ". Henüz girme."
+
+string blk = not ltfOk ? "grafik 5m veya altı olmalı" : newsBlock ? "haber penceresi" : not inSess ? "seans dışı" : not (side == 1 ? slOkL : slOkS) ? "stop çok geniş" : (reqPoi and not (side == 1 ? poiL : poiS)) ? "OB/FVG teması yok" : "Discount/Premium filtresi"
+
+int pStage = nz(stage[1])
+if barstate.isconfirmed
+    if stage > pStage and stage >= 1 and stage <= 3
+        alert(title + "  [" + syminfo.ticker + "]\n" + chk + "\n" + bonus + "\n" + todo, alert.freq_once_per_bar_close)
+    else if stage == 4 and pStage < 4 and not (side == 1 ? readyL : readyS)
+        alert("⛔ AŞAMA 4/4 TETİK GELDİ AMA ENGELLİ (" + sName + ") [" + syminfo.ticker + "]\nSebep: " + blk + "\nNE YAP: Bu sinyali alma.", alert.freq_once_per_bar_close)
+    else if pStage >= 2 and pStage <= 3 and stage < pStage
+        string why = t4 != nz(t4[1]) ? "4H yön değişti" : (nz(side[1]) == 1 ? failL : failH) ? "süpürme ucu kırıldı (sahte süpürme)" : "süre doldu, onay/tetik gelmedi"
+        alert("❌ KURULUM İPTAL (" + (nz(side[1]) == 1 ? "AL" : "SAT") + ") [" + syminfo.ticker + "]\nSebep: " + why + "\nNE YAP: Bu kurulumu bırak, pozisyon açma. Yeni likidite süpürmesi bekle.", alert.freq_once_per_bar_close)
 
 // ============================== TABLO =======================================
 var table tb = table.new(position.top_right, 2, 13, border_width=1, frame_color=color.gray, frame_width=1)
@@ -555,7 +621,7 @@ if barstate.islast and showTbl
         bool sw = t4 == 1 ? sweepL : sweepS
         waiting := not sw ? "1H likidite süpürmesi bekleniyor" : not c15ok ? "15m BOS/ChoCH onayı bekleniyor" : not trok ? "5m tetik bekleniyor" : "Filtreler (haber/seans/stop) engelliyor"
     bool anyReady = readyL or readyS
-    string res = readyL ? "LONG HAZIR  (" + str.tostring(scoreL) + "/6)" : readyS ? "SHORT HAZIR  (" + str.tostring(scoreS) + "/6)" : "BEKLE: " + waiting
+    string res = readyL ? "LONG HAZIR  (" + str.tostring(scoreL) + "/6)" : readyS ? "SHORT HAZIR  (" + str.tostring(scoreS) + "/6)" : "AŞAMA " + str.tostring(stage) + "/4 – " + waiting
     f_cell(tb, 11, "SONUÇ", res, readyL ? cGood : readyS ? cBad : cWait)
     string scTxt = t4 == 1 ? "Long skor " + str.tostring(scoreL) + "/6" : t4 == -1 ? "Short skor " + str.tostring(scoreS) + "/6" : "-"
     f_cell(tb, 12, "Kurulum skoru", scTxt, cWait)

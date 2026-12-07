@@ -85,3 +85,18 @@ Not: Alarm tek bir sembol için kurulur; XAUUSD için bir, başka sembol için a
   - `🟡 AL/SAT kurulumu olgunlaşıyor`: süpürme + 15m onay tamam, sadece 5m tetik eksik. Grafiğe bak.
   - `🟢 AL (LONG)` / `🔴 SAT (SHORT)`: giriş, stop, TP1, TP2 ve skor ile birlikte gelir.
 - Tek alarm yeterli: giriş göstergesinde "alert() işlev çağrılarının herhangi biri"ni seç. Eski LONG/SHORT `alertcondition` seçenekleri de durur ama mesajı kısadır.
+
+## 10. Aşama sistemi (net uyarı dili)
+Resimdeki sıra (4H Yön → 1H Likidite → 15m BOS/ChoCH → 5m Place trade) 4 aşama olarak uyarılara çevrildi. Her mesaj hangi aşamada olduğunu, neyin tamam olduğunu ve ne yapacağını yazar:
+
+| Uyarı | Anlamı | Ne yaparsın |
+|---|---|---|
+| ⚪ AŞAMA 1/4 – YÖN BELLİ | 4H yön var, sadece o yönde ara | Hiçbir şey yapma. 1H'de likidite süpürmesini izle. |
+| 🟡 AŞAMA 2/4 – LİKİDİTE ALINDI | 1H likidite süpürüldü | 15m grafiğe geç, BOS/ChoCH bekle. Girme. |
+| 🟠 AŞAMA 3/4 – 15m ONAY GELDİ | Süpürme sonrası 15m yapı onayladı | 5m grafiğe geç, 5m BOS/ChoCH kapanışını bekle. Planlanan stop mesajda yazar. Girme. |
+| 🟢 AŞAMA 4/4 → AL/SAT | 5m tetik geldi | Giriş, stop, TP1, TP2 ile gelir. Grafik, haber ve spread'i kontrol et, sonra gir. |
+| ⛔ TETİK GELDİ AMA ENGELLİ | Tetik var, filtre engelliyor (haber, seans, geniş stop) | Alma. Sebep mesajda yazar. |
+| ❌ KURULUM İPTAL | 4H yön döndü, süpürme ucu kırıldı (sahte süpürme) veya süre doldu | Bu kurulumu bırak. Yeni süpürme bekle. |
+
+Her mesajda ✅/⬜ ile dört adımın durumu görünür. "Bonus" satırı fiyatın doğru bölgede (Discount/Premium) olup olmadığını ve OB/FVG teması olup olmadığını gösterir.
+Yeni kural: süpürmenin ucu (long'da dip) sonradan kırılırsa süpürme sahte sayılır ve kurulum iptal olur.

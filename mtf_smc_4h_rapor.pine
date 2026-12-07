@@ -220,10 +220,19 @@ else if t4 == -1
 else
     plan := "4H yön net değil → işlem yok, bekle."
 
-string verdict = t4 == 1 ? (swUp ? (c15Up ? "🟡 AL HAZIRLANIYOR – 5m tetik bekle" : "🟡 AL KURULUMU başladı – 15m onay bekle") : "🟢 YÖN: AL (sadece long ara) – henüz giriş yok") : t4 == -1 ? (swDn ? (c15Dn ? "🟡 SAT HAZIRLANIYOR – 5m tetik bekle" : "🟡 SAT KURULUMU başladı – 15m onay bekle") : "🔴 YÖN: SAT (sadece short ara) – henüz giriş yok") : "⚪ BEKLE – işlem yok"
+bool r2 = t4 != 0 and (t4 == 1 ? swUp : swDn)
+bool r3 = r2 and (t4 == 1 ? c15Up : c15Dn)
+int rStage = r3 ? 3 : r2 ? 2 : t4 != 0 ? 1 : 0
+string sNm = t4 == 1 ? "AL" : "SAT"
+string verdict = rStage == 0 ? "⚪ AŞAMA 0 – BEKLE: 4H yön net değil, işlem yok" : rStage == 1 ? "⚪ AŞAMA 1/4 – YÖN BELLİ: " + sNm + " ara, henüz giriş yok" : rStage == 2 ? "🟡 AŞAMA 2/4 – LİKİDİTE ALINDI: " + sNm + " kurulumu başladı, 15m onay bekle" : "🟠 AŞAMA 3/4 – 15m ONAY GELDİ: " + sNm + " hazırlanıyor, 5m tetik bekle"
+string chkR = (t4 != 0 ? "✅" : "⬜") + " 4H Yön: " + dirTxt + "\n" +
+     (r2 ? "✅" : "⬜") + " 1H Likidite: " + (r2 ? "süpürüldü" : "süpürme bekleniyor") + "\n" +
+     (r3 ? "✅" : "⬜") + " 15m Onay: " + (r3 ? f_evTxt(ev15) : "bekleniyor") + "\n" +
+     "⬜ 5m Tetik: giriş göstergesinin AL/SAT mesajını bekle"
 
 string rep = "📊 4H RAPOR  " + syminfo.ticker + "\n" +
      "KARAR: " + verdict + "\n" +
+     chkR + "\n" +
      "Fiyat: " + f_px(close) + "\n" +
      "1) 4H yön: " + dirTxt + (pdTxt == "" ? "" : " | " + pdTxt) + "\n" +
      "   Son yapı: " + f_evTxt(ev4) + " (" + f_ago(evT4) + ")\n" +
