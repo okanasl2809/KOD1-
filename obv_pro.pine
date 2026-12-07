@@ -514,11 +514,6 @@ plotshape(showOnPrice and buySig, "Fiyat: AL", shape.labelup, location.belowbar,
 plotshape(showOnPrice and sellSig, "Fiyat: SAT", shape.labeldown, location.abovebar, color.new(color.red, 0), text="SAT", textcolor=color.white, size=size.normal, force_overlay=true)
 plotshape(showOnPrice and lvlN and bullDiv, "Fiyat: Boğa uyumsuzluğu", shape.labelup, location.belowbar, cBull, text="OBV Boğa", textcolor=color.white, offset=-prd, size=size.tiny, force_overlay=true)
 plotshape(showOnPrice and lvlN and bearDiv, "Fiyat: Ayı uyumsuzluğu", shape.labeldown, location.abovebar, cBear, text="OBV Ayı", textcolor=color.white, offset=-prd, size=size.tiny, force_overlay=true)
-plotshape(showOnPrice and lvlN and coolCont, "Fiyat: Soğuma sonrası devam", shape.triangleup, location.belowbar, cCool, text="S-DEVAM", textcolor=cCool, size=size.small, force_overlay=true)
-plotshape(showOnPrice and lvlN and swellSig, "Fiyat: Şişme", shape.diamond, location.abovebar, cSwl, text="ŞİŞME", textcolor=cSwl, size=size.tiny, force_overlay=true)
-plotshape(showOnPrice and lvlN and capitSig, "Fiyat: Kapitülasyon", shape.diamond, location.belowbar, cSwl, text="KAPİT.", textcolor=cSwl, size=size.tiny, force_overlay=true)
-plotshape(showOnPrice and lvlN and fireUpStrong, "Fiyat: Güçlü patlama yukarı", shape.flag, location.belowbar, cUp, text="PATLAMA↑", textcolor=cUp, size=size.tiny, force_overlay=true)
-plotshape(showOnPrice and lvlN and resBreak, "Fiyat: OBV direnç kırılımı", shape.arrowup, location.belowbar, cUp, size=size.tiny, force_overlay=true)
 
 // Acik islemin stop / hedef / giris cizgileri
 plot(showLevels and side != 0 ? eStop : na, "Stop", color=color.new(cDn, 0), style=plot.style_linebr, linewidth=1, force_overlay=true)
@@ -530,10 +525,6 @@ plotchar(showOnPrice and showLevels and xSL, "Stop vuruldu", "✖", location.bel
 // Veri penceresi icin
 plot(ctx, "Bağlam skoru", display=display.data_window)
 plot(adxV, "ADX", display=display.data_window)
-plot(pRetr, "Fiyat geri çekilmesi %", display=display.data_window)
-plot(oRetr, "OBV geri çekilmesi %", display=display.data_window)
-plot(obvZ, "OBV z-skoru", display=display.data_window)
-plot(stretch, "Fiyat uzaklığı (ATR)", display=display.data_window)
 
 // ═════════════════════════ Durum tablosu
 f_cell(table tb, int r, string k, string v, color vc) =>
