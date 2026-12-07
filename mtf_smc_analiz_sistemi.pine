@@ -100,6 +100,13 @@ showStruct = input.bool(true, "Grafik TF BOS/ChoCH etiketleri", group=grpD)
 showTbl    = input.bool(true, "Kontrol listesi tablosu", group=grpD)
 showCheat  = input.bool(true, "Haber → Dolar/Altın tablosu", group=grpD)
 
+grpAl = "Bildirimler (hangi aşamalar alarm göndersin)"
+alStage1  = input.bool(false, "Aşama 1/4: 4H yön belli (sık gelebilir, kapalı önerilir)", group=grpAl)
+alStage2  = input.bool(true,  "Aşama 2/4: 1H likidite alındı", group=grpAl)
+alStage3  = input.bool(true,  "Aşama 3/4: 15m onay geldi", group=grpAl)
+alBlocked = input.bool(true,  "Tetik geldi ama engelli uyarısı", group=grpAl)
+alCancel  = input.bool(true,  "Kurulum iptal uyarısı", group=grpAl)
+
 // ============================== FONKSİYONLAR ================================
 // Piyasa yapısı: pivotlar, BOS/ChoCH, EQH/EQL. Tüm hesap bar kapanışına göre.
 // ev: +1 BOS yukarı, +2 ChoCH yukarı, -1 BOS aşağı, -2 ChoCH aşağı
@@ -548,11 +555,11 @@ string blk = not ltfOk ? "grafik 5m veya altı olmalı" : newsBlock ? "haber pen
 
 int pStage = nz(stage[1])
 if barstate.isconfirmed
-    if stage > pStage and stage >= 1 and stage <= 3
+    if stage > pStage and ((stage == 1 and alStage1) or (stage == 2 and alStage2) or (stage == 3 and alStage3))
         alert(title + "  [" + syminfo.ticker + "]\n" + chk + "\n" + bonus + "\n" + todo, alert.freq_once_per_bar_close)
-    else if stage == 4 and pStage < 4 and not (side == 1 ? readyL : readyS)
+    else if alBlocked and stage == 4 and pStage < 4 and not (side == 1 ? readyL : readyS)
         alert("⛔ AŞAMA 4/4 TETİK GELDİ AMA ENGELLİ (" + sName + ") [" + syminfo.ticker + "]\nSebep: " + blk + "\nNE YAP: Bu sinyali alma.", alert.freq_once_per_bar_close)
-    else if pStage >= 2 and pStage <= 3 and stage < pStage
+    else if alCancel and pStage >= 2 and pStage <= 3 and stage < pStage
         string why = t4 != nz(t4[1]) ? "4H yön değişti" : (nz(side[1]) == 1 ? failL : failH) ? "süpürme ucu kırıldı (sahte süpürme)" : "süre doldu, onay/tetik gelmedi"
         alert("❌ KURULUM İPTAL (" + (nz(side[1]) == 1 ? "AL" : "SAT") + ") [" + syminfo.ticker + "]\nSebep: " + why + "\nNE YAP: Bu kurulumu bırak, pozisyon açma. Yeni likidite süpürmesi bekle.", alert.freq_once_per_bar_close)
 
