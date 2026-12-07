@@ -1,0 +1,260 @@
+//@version=6
+// ============================================================================
+//  MTF SMC 4H BİLGİ RAPORU
+//  Her 4 saatlik mum açılışında alarm olarak GENEL DURUM RAPORU gönderir:
+//    4H yön + Premium/Discount, 1H likidite seviyeleri ve süpürme, 15m yapı,
+//    "şimdi ne bekliyorum" planı, yaklaşan haber (FOMC/CPI/NFP/Jobless).
+//  Ek alarmlar: 4H yön değişti, 1H likidite süpürüldü.
+//
+//  KURULUM: Grafiğe ekle (5m, 1H veya 4H grafik olabilir) → Alarm oluştur →
+//  Koşul: "MTF SMC 4H Bilgi Raporu" → "alert() işlev çağrılarının herhangi biri".
+//  Mantık, mtf_smc_analiz_sistemi.pine ile aynıdır (HTF verisi repaint'siz).
+//  Bilgi amaçlıdır, yatırım tavsiyesi değildir.
+// ============================================================================
+indicator("MTF SMC 4H Bilgi Raporu", shorttitle="MTF-RAPOR", overlay=true)
+
+grpTF = "Zaman Dilimleri"
+tf4  = input.timeframe("240", "Rapor / Yön TF (4H)", group=grpTF)
+tf1  = input.timeframe("60",  "Likidite TF (1H)",    group=grpTF)
+tf15 = input.timeframe("15",  "Yapı TF (15m)",       group=grpTF)
+len4  = input.int(3, "4H pivot uzunluğu", minval=1, group=grpTF)
+len1  = input.int(3, "1H pivot uzunluğu", minval=1, group=grpTF)
+len15 = input.int(3, "15m pivot uzunluğu", minval=1, group=grpTF)
+eqTol = input.float(0.15, "EQH/EQL toleransı (ATR katı)", minval=0.01, step=0.05, group=grpTF)
+
+grpA = "Alarmlar"
+sendReport = input.bool(true, "4 saatte bir genel rapor gönder", group=grpA)
+sendDir    = input.bool(true, "4H yön değişince bildir", group=grpA)
+sendSweep  = input.bool(true, "1H likidite süpürülünce bildir", group=grpA)
+sweepAge   = input.int(12, "Süpürme 'güncel' sayılma süresi (saat)", minval=1, group=grpA)
+
+grpN = "Haber Takvimi"
+dispTz = input.string("Europe/Istanbul", "Gösterim saat dilimi", group=grpN)
+useJobless = input.bool(true, "Haftalık Jobless Claims (Perşembe 08:30 ET)", group=grpN)
+e1t = input.time(timestamp("09 Dec 2026 19:00 +0000"), "Haber 1 (FOMC 9 Ara 14:00 ET)", group=grpN)
+e1n = input.string("FOMC", "Haber 1 adı", group=grpN)
+e2t = input.time(timestamp("10 Dec 2026 13:30 +0000"), "Haber 2 (CPI 10 Ara 08:30 ET)", group=grpN)
+e2n = input.string("CPI", "Haber 2 adı", group=grpN)
+e3t = input.time(timestamp("08 Jan 2027 13:30 +0000"), "Haber 3 (NFP 8 Oca 08:30 ET)", group=grpN)
+e3n = input.string("NFP", "Haber 3 adı", group=grpN)
+e4t = input.time(timestamp("13 Jan 2027 13:30 +0000"), "Haber 4 (CPI 13 Oca 08:30 ET)", group=grpN)
+e4n = input.string("CPI", "Haber 4 adı", group=grpN)
+e5t = input.time(0, "Haber 5 (boş = kapalı)", group=grpN)
+e5n = input.string("Haber 5", "Haber 5 adı", group=grpN)
+e6t = input.time(0, "Haber 6 (boş = kapalı)", group=grpN)
+e6n = input.string("Haber 6", "Haber 6 adı", group=grpN)
+
+grpD = "Görünüm"
+showTbl  = input.bool(true, "Rapor tablosunu göster", group=grpD)
+showLvls = input.bool(true, "Seviyeleri çiz", group=grpD)
+
+// ============================== FONKSİYONLAR ================================
+// Piyasa yapısı: pivotlar, BOS/ChoCH, EQH/EQL. Tüm hesap bar kapanışına göre.
+// ev: +1 BOS yukarı, +2 ChoCH yukarı, -1 BOS aşağı, -2 ChoCH aşağı
+f_struct(int len, float tolMult, int atrLen) =>
+    float a  = ta.atr(atrLen)
+    float ph = ta.pivothigh(high, len, len)
+    float pl = ta.pivotlow(low, len, len)
+    int pT   = time[len]
+    var float sh = na
+    var float sw = na
+    var int shT  = na
+    var int swT  = na
+    var bool shBr = false
+    var bool swBr = false
+    var int trend = 0
+    var int ev    = 0
+    var int evT   = na
+    var float eqh = na
+    var float eql = na
+    if not na(ph)
+        if not na(sh) and math.abs(ph - sh) <= a * tolMult
+            eqh := math.max(ph, sh)
+        sh := ph
+        shT := pT
+        shBr := false
+    if not na(pl)
+        if not na(sw) and math.abs(pl - sw) <= a * tolMult
+            eql := math.min(pl, sw)
+        sw := pl
+        swT := pT
+        swBr := false
+    int e = 0
+    if not na(sh) and not shBr and close > sh
+        shBr := true
+        e := trend == -1 ? 2 : 1
+        trend := 1
+    if not na(sw) and not swBr and close < sw
+        swBr := true
+        e := trend == 1 ? -2 : -1
+        trend := -1
+    if e != 0
+        ev := e
+        evT := time
+    // kapanışla kırılan eşit seviye artık likidite değil (kırılım)
+    if not na(eqh) and close > eqh
+        eqh := na
+    if not na(eql) and close < eql
+        eql := na
+    [trend, sh, sw, shT, swT, ev, evT, eqh, eql, a]
+
+// Repaint'siz sürüm: bir önceki KAPANMIŞ HTF mumunun durumu
+f_struct_prev(int len, float tol, int atrL) =>
+    [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9] = f_struct(len, tol, atrL)
+    [p0[1], p1[1], p2[1], p3[1], p4[1], p5[1], p6[1], p7[1], p8[1], p9[1]]
+
+// 1H likidite süpürme takibi (son süpürmenin yönü, zamanı, seviyesi)
+// dir: +1 = alt likidite (SSL) süpürüldü (yükseliş yönlü), -1 = üst likidite (BSL) süpürüldü
+f_sweep(int len, float tol) =>
+    [q0, q1, q2, q3, q4, q5, q6, q7, q8, q9] = f_struct(len, tol, 14)
+    float lowLvl = na(q8[1]) ? q2[1] : (na(q2[1]) ? q8[1] : math.min(q8[1], q2[1]))
+    float highLvl = na(q7[1]) ? q1[1] : (na(q1[1]) ? q7[1] : math.max(q7[1], q1[1]))
+    bool sSell = false
+    if not na(q2[1]) and low < q2[1] and close > q2[1]
+        sSell := true
+    if not na(q8[1]) and low < q8[1] and close > q8[1]
+        sSell := true
+    bool sBuy = false
+    if not na(q1[1]) and high > q1[1] and close < q1[1]
+        sBuy := true
+    if not na(q7[1]) and high > q7[1] and close < q7[1]
+        sBuy := true
+    var int lastDir = 0
+    var int lastT = na
+    var float lastLvl = na
+    if sSell
+        lastDir := 1
+        lastT := time
+        lastLvl := lowLvl
+    if sBuy
+        lastDir := -1
+        lastT := time
+        lastLvl := highLvl
+    [lastDir[1], lastT[1], lastLvl[1]]
+
+f_evTxt(int e) =>
+    e == 2 ? "ChoCH ▲" : e == 1 ? "BOS ▲" : e == -2 ? "ChoCH ▼" : e == -1 ? "BOS ▼" : "—"
+
+f_ago(int t) =>
+    float m = na(t) ? na : (time - t) / 60000.0
+    na(m) ? "-" : m < 120 ? str.tostring(math.round(m)) + " dk önce" : str.tostring(m / 60.0, "#.#") + " sa önce"
+
+f_px(float x) =>
+    na(x) ? "-" : str.tostring(x, format.mintick)
+
+// ============================== VERİ ========================================
+[t4, sh4, sl4, shT4, slT4, ev4, evT4, eqh4, eql4, a4] =
+     request.security(syminfo.tickerid, tf4, f_struct_prev(len4, eqTol, 14), lookahead=barmerge.lookahead_on)
+[t1, sh1, sl1, shT1, slT1, ev1, evT1, eqh1, eql1, a1] =
+     request.security(syminfo.tickerid, tf1, f_struct_prev(len1, eqTol, 14), lookahead=barmerge.lookahead_on)
+[t15, sh15, sl15, shT15, slT15, ev15, evT15, eqh15, eql15, a15] =
+     request.security(syminfo.tickerid, tf15, f_struct_prev(len15, eqTol, 14), lookahead=barmerge.lookahead_on)
+[swDir, swT, swLvl] =
+     request.security(syminfo.tickerid, tf1, f_sweep(len1, eqTol), lookahead=barmerge.lookahead_on)
+
+// ============================== HABER =======================================
+var evTimes = array.from(e1t, e2t, e3t, e4t, e5t, e6t)
+var evNames = array.from(e1n, e2n, e3n, e4n, e5n, e6n)
+
+int nextEv = na
+string nextNm = ""
+for i = 0 to array.size(evTimes) - 1
+    int ts = array.get(evTimes, i)
+    if ts > time and (na(nextEv) or ts < nextEv)
+        nextEv := ts
+        nextNm := array.get(evNames, i)
+
+int etMin = hour(time, "America/New_York") * 60 + minute(time, "America/New_York")
+bool jobSoon = useJobless and dayofweek(time, "America/New_York") == dayofweek.thursday and etMin <= 510 and 510 - etMin <= 240
+bool evSoon = not na(nextEv) and nextEv - time <= 4 * 3600000
+bool evToday = not na(nextEv) and nextEv - time <= 24 * 3600000
+
+string newsTxt = "Sonraki haber: " + (na(nextEv) ? "tanımlı yok" : nextNm + " – " + str.format_time(nextEv, "dd MMM HH:mm", dispTz))
+if evSoon
+    newsTxt := "⚠ DİKKAT: " + nextNm + " 4 saat içinde (" + str.format_time(nextEv, "HH:mm", dispTz) + ") – haber öncesi/sonrası 15 dk işlem yok"
+else if jobSoon
+    newsTxt := "⚠ DİKKAT: Jobless Claims bugün 08:30 ET (4 saat içinde) – ters çalışır: yüksek = USD↓ Altın↑"
+else if evToday
+    newsTxt := "Yaklaşan haber (24 sa içinde): " + nextNm + " – " + str.format_time(nextEv, "dd MMM HH:mm", dispTz)
+
+// ============================== RAPOR =======================================
+float eq4 = (sh4 + sl4) / 2
+bool hasRange = not na(eq4)
+string pdTxt = not hasRange ? "" : (close < eq4 ? "Discount (denge altı)" : "Premium (denge üstü)")
+string dirTxt = t4 == 1 ? "YÜKSELİŞ ▲" : t4 == -1 ? "DÜŞÜŞ ▼" : "NÖTR"
+
+float ssl = na
+float bsl = na
+if not na(sl1) and sl1 < close
+    ssl := sl1
+if not na(eql1) and eql1 < close and (na(ssl) or eql1 > ssl)
+    ssl := eql1
+if not na(sh1) and sh1 > close
+    bsl := sh1
+if not na(eqh1) and eqh1 > close and (na(bsl) or eqh1 < bsl)
+    bsl := eqh1
+
+bool swFresh = not na(swT) and time - swT <= sweepAge * 3600000
+bool swUp = swFresh and swDir == 1
+bool swDn = swFresh and swDir == -1
+string swTxt = swFresh ? (swDir == 1 ? "Alt likidite (SSL) süpürüldü @" + f_px(swLvl) : "Üst likidite (BSL) süpürüldü @" + f_px(swLvl)) + " (" + f_ago(swT) + ")" : "güncel süpürme yok"
+
+bool c15Up = (ev15 > 0) and not na(evT15) and swUp and evT15 + timeframe.in_seconds(tf15) * 1000 > swT
+bool c15Dn = (ev15 < 0) and not na(evT15) and swDn and evT15 + timeframe.in_seconds(tf15) * 1000 > swT
+
+string plan = ""
+if t4 == 1
+    if swUp
+        plan := c15Up ? "LONG kurulumu: süpürme ✓ + 15m onay ✓ → 5m BOS/ChoCH tetiğini bekle, stop süpürme dibinin altı" : "LONG kurulumu: süpürme ✓ → 15m BOS/ChoCH onayı bekleniyor"
+    else
+        plan := "Sadece LONG ara: fiyatın 1H alt likiditeyi (SSL " + f_px(ssl) + ") süpürmesini bekle. Süpürme yoksa işlem yok."
+    if hasRange and close > eq4
+        plan += "\n(Not: Premium'dayız, long için zayıf bölge)"
+else if t4 == -1
+    if swDn
+        plan := c15Dn ? "SHORT kurulumu: süpürme ✓ + 15m onay ✓ → 5m BOS/ChoCH tetiğini bekle, stop süpürme tepesinin üstü" : "SHORT kurulumu: süpürme ✓ → 15m BOS/ChoCH onayı bekleniyor"
+    else
+        plan := "Sadece SHORT ara: fiyatın 1H üst likiditeyi (BSL " + f_px(bsl) + ") süpürmesini bekle. Süpürme yoksa işlem yok."
+    if hasRange and close < eq4
+        plan += "\n(Not: Discount'tayız, short için zayıf bölge)"
+else
+    plan := "4H yön net değil → işlem yok, bekle."
+
+string rep = "📊 4H RAPOR  " + syminfo.ticker + "\n" +
+     "Fiyat: " + f_px(close) + "\n" +
+     "1) 4H yön: " + dirTxt + (pdTxt == "" ? "" : " | " + pdTxt) + "\n" +
+     "   Son yapı: " + f_evTxt(ev4) + " (" + f_ago(evT4) + ")\n" +
+     "   4H aralık: " + f_px(sl4) + " – " + f_px(sh4) + " | denge " + f_px(eq4) + "\n" +
+     "2) 1H likidite: SSL " + f_px(ssl) + " | BSL " + f_px(bsl) + "\n" +
+     "   Süpürme: " + swTxt + "\n" +
+     "3) 15m yapı: " + f_evTxt(ev15) + " (" + f_ago(evT15) + ")\n" +
+     "PLAN: " + plan + "\n" +
+     newsTxt
+
+// ============================== ALARMLAR ====================================
+bool new4h = ta.change(time(tf4)) != 0
+if new4h and sendReport and barstate.isrealtime
+    alert(rep, alert.freq_once_per_bar)
+
+bool dirChg = ta.change(t4) != 0 and not na(t4[1])
+if dirChg and sendDir and barstate.isrealtime
+    alert("🔄 " + syminfo.ticker + ": 4H yön değişti → " + dirTxt + " (" + f_evTxt(ev4) + ")", alert.freq_once_per_bar)
+
+bool swChg = ta.change(swT) != 0 and not na(swT) and not na(swT[1])
+if swChg and sendSweep and barstate.isrealtime
+    alert((swDir == 1 ? "🟢 " : "🔴 ") + syminfo.ticker + ": 1H " + (swDir == 1 ? "alt likidite (SSL)" : "üst likidite (BSL)") + " süpürüldü @" + f_px(swLvl) +
+         "\n4H yön: " + dirTxt + " → " + ((swDir == 1 and t4 == 1) or (swDir == -1 and t4 == -1) ? "4H yönüyle UYUMLU, 15m onay + 5m tetik bekle" : "4H yönüne ters, dikkat / işlem yok"), alert.freq_once_per_bar)
+
+// ============================== ÇİZİM / TABLO ===============================
+plot(showLvls ? sh4 : na, "4H Swing High", color=color.new(color.orange, 20), linewidth=2, style=plot.style_linebr)
+plot(showLvls ? sl4 : na, "4H Swing Low",  color=color.new(color.orange, 20), linewidth=2, style=plot.style_linebr)
+plot(showLvls ? eq4 : na, "4H Denge", color=color.new(color.gray, 40), style=plot.style_linebr)
+plot(showLvls ? sh1 : na, "1H Swing High (BSL)", color=color.new(color.red, 45), style=plot.style_linebr)
+plot(showLvls ? sl1 : na, "1H Swing Low (SSL)",  color=color.new(color.green, 45), style=plot.style_linebr)
+plot(showLvls ? eqh1 : na, "1H EQH", color=color.red, linewidth=2, style=plot.style_linebr)
+plot(showLvls ? eql1 : na, "1H EQL", color=color.green, linewidth=2, style=plot.style_linebr)
+
+var table tb = table.new(position.top_right, 1, 1, border_width=1, frame_color=color.gray, frame_width=1)
+if barstate.islast and showTbl
+    table.cell(tb, 0, 0, rep, text_color=color.white, text_halign=text.align_left, text_size=size.small,
+         bgcolor=color.new(color.black, 15))

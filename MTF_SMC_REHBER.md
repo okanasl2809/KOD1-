@@ -71,3 +71,10 @@ Kurulum skoru /6: yön, süpürme, POI teması, Discount/Premium, 15m onay, teti
 
 ## 7. Backtest (strateji sürümü)
 `mtf_smc_strateji.pine` göstergeyle aynı kuralları işletir. Strategy Tester'da şunlara bak: işlem sayısı (en az 100 olmadan sonuca güvenme), profit factor, maksimum düşüş, ve sonuçların farklı aylarda tutarlı olup olmadığı. Komisyon %0.02 ve 2 tick kayma varsayılır; kendi brokerına göre değiştir. TradingView'in kendi geçmiş veri sınırı (özellikle 5m) test süresini kısıtlar. Sonuçlar gelecek için garanti değildir.
+
+## 8. 4 saatte bir bilgi alarmı (`mtf_smc_4h_rapor.pine`)
+1. Pine Editor'e yapıştır → Add to chart (5m, 1H veya 4H grafik olur).
+2. Alarm oluştur → Koşul: **MTF SMC 4H Bilgi Raporu** → **"alert() işlev çağrılarının herhangi biri"** → Bildirim: uygulama/e-posta.
+3. Her 4H mum açılışında rapor gelir: yön, Premium/Discount, 1H alt/üst likidite, son süpürme, 15m yapı, "şimdi ne bekliyorum" planı ve yaklaşan haber.
+4. Ayrıca 4H yön değişince ve 1H likidite süpürülünce ayrı bildirim gelir (ayarlardan kapatılabilir).
+Not: Alarm tek bir sembol için kurulur; XAUUSD için bir, başka sembol için ayrı alarm gerekir.
