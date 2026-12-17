@@ -62,21 +62,27 @@ tutar   = trendUp and izin and time >= start and bar_index > 200
 girisOk = tutar and sinceExit > cool
 
 var float stopP = na
+var bool sinyalCikis = false
 if girisOk and strategy.position_size == 0
     strategy.entry("AL", strategy.long, qty = strategy.equity * agirlik * 0.99 / close)
     stopP := stopATR > 0 ? close - stopATR * atr14 : na
+    sinyalCikis := false
+    // Stop, giris emriyle ayni barda verilir: ilk barda da korumali olur
+    if not na(stopP)
+        strategy.exit("S", "AL", stop = stopP)
     alert(syminfo.ticker + " AL sinyali (" + motor + "). Islem ertesi acilista. Onerilen pay %" + str.tostring(agirlik * 100, "#") + (na(stopP) ? "" : ". Stop: " + str.tostring(stopP, format.mintick)), alert.freq_once_per_bar_close)
 
 if strategy.position_size > 0
     if not tutar
         strategy.close("AL", comment = not trendUp ? "Trend SAT" : "Filtre SAT")
+        sinyalCikis := true
         alert(syminfo.ticker + " CIKIS sinyali (" + (not trendUp ? "trend dondu" : "piyasa filtresi kapandi") + "). Ertesi acilista sat.", alert.freq_once_per_bar_close)
     else if not na(stopP)
         strategy.exit("S", "AL", stop = stopP)
 
-// Stop ya da sinyalle pozisyon kapandiysa bildir
-if strategy.position_size[1] > 0 and strategy.position_size == 0
-    alert(syminfo.ticker + ": pozisyon kapandi (stop veya sinyal). Gercek hesapta da kapattigini kontrol et.", alert.freq_once_per_bar_close)
+// Sinyal olmadan kapandiysa stop calismistir
+if strategy.position_size[1] > 0 and strategy.position_size == 0 and not sinyalCikis
+    alert(syminfo.ticker + ": STOP calisti, pozisyon kapandi. Gercek hesapta da kapattigini kontrol et.", alert.freq_once_per_bar_close)
 
 if not timeframe.isdaily and barstate.islast
     label.new(bar_index, high, "Bu strateji gunluk grafik icindir", color = color.orange)
