@@ -1,0 +1,87 @@
+//@version=6
+strategy("ST + PMax birlesik (alarmli)", shorttitle="ST+PMax", overlay=true, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.2, process_orders_on_close=false, calc_on_every_tick=false, pyramiding=0)
+// GUNLUK grafikte kullan. Sinyal gunluk kapanista olusur, islem ertesi acilista yapilir.
+// Komisyon %0,20 = %0,15 komisyon + yaklasik %0,05 kayma payi (taraf basi). Yalnizca uzun yon.
+// ALARM: Alarm olustururken "Condition" = bu strateji, secenek = "alert() function calls only" sec.
+// Yatirim tavsiyesi degildir. Once sanal parayla izle.
+
+// --- Sinyal motoru ---
+motor   = input.string("Supertrend", "Sinyal motoru", options=["Supertrend", "PMax", "Ikisi de"], group="Motor")
+stN     = input.int(10, "Supertrend ATR uzunlugu", minval=1, group="Supertrend")
+stK     = input.float(3.0, "Supertrend carpani", step=0.5, group="Supertrend")
+pmN     = input.int(10, "PMax ATR uzunlugu", minval=1, group="PMax")
+pmK     = input.float(3.0, "PMax ATR carpani", step=0.1, group="PMax")
+pmMA    = input.int(10, "PMax EMA uzunlugu", minval=1, group="PMax")
+
+// --- Filtre / duzeltmeler ---
+btcSym  = input.symbol("BINANCE:BTCUSDT", "Piyasa filtresi sembolu", group="Filtre ve risk")
+btcN    = input.int(50, "Filtre EMA uzunlugu", minval=2, group="Filtre ve risk")
+useBtc  = input.bool(true, "Piyasa filtresini kullan", group="Filtre ve risk")
+cool    = input.int(5, "Cikistan sonra yeniden giris icin bekleme (bar)", minval=0, group="Filtre ve risk")
+stopATR = input.float(3.0, "ATR zarar kes carpani (0 = kapali)", minval=0, step=0.5, group="Filtre ve risk")
+useVol  = input.bool(true, "Boyutu oynakliga gore ayarla", group="Boyut")
+hedef   = input.float(40, "Hedef yillik oynaklik %", minval=5, group="Boyut") / 100
+yilGun  = input.float(365.25, "Yillik gun sayisi (kripto 365, hisse 252)", group="Boyut")
+start   = input.time(timestamp("2018-06-01 00:00 +0000"), "Baslangic", group="Boyut")
+
+// --- Supertrend ---
+[stLine, stDir] = ta.supertrend(stK, stN)
+stUp = stDir < 0
+
+// --- PMax (EMA tabanli) ---
+atrP  = ta.atr(pmN)
+mavg  = ta.ema(hl2, pmMA)
+longStop = mavg - pmK * atrP
+longStopPrev = nz(longStop[1], longStop)
+longStop := mavg > longStopPrev ? math.max(longStop, longStopPrev) : longStop
+shortStop = mavg + pmK * atrP
+shortStopPrev = nz(shortStop[1], shortStop)
+shortStop := mavg < shortStopPrev ? math.min(shortStop, shortStopPrev) : shortStop
+var int pmDir = 1
+pmDir := pmDir == -1 and mavg > shortStopPrev ? 1 : pmDir == 1 and mavg < longStopPrev ? -1 : pmDir
+pmax = pmDir == 1 ? longStop : shortStop
+pmUp = mavg > pmax
+
+trendUp = motor == "Supertrend" ? stUp : motor == "PMax" ? pmUp : stUp and pmUp
+
+// --- Piyasa filtresi ---
+btcOk = request.security(btcSym, "1D", close > ta.ema(close, btcN), lookahead=barmerge.lookahead_off)
+izin  = not useBtc or btcOk
+
+// --- Boyut ---
+r  = math.log(close / close[1])
+m1 = ta.ema(r, 35)
+m2 = ta.ema(r * r, 35)
+vol = math.sqrt(math.max(m2 - m1 * m1, 0)) * math.sqrt(yilGun)
+agirlik = useVol ? math.min(1, hedef / math.max(vol, 0.01)) : 1.0
+atr14 = ta.atr(14)
+
+// --- Islem mantigi ---
+sinceExit = strategy.closedtrades > 0 ? bar_index - strategy.closedtrades.exit_bar_index(strategy.closedtrades - 1) : 9999
+tutar   = trendUp and izin and time >= start and bar_index > 200
+girisOk = tutar and sinceExit > cool
+
+var float stopP = na
+if girisOk and strategy.position_size == 0
+    strategy.entry("AL", strategy.long, qty = strategy.equity * agirlik * 0.99 / close)
+    stopP := stopATR > 0 ? close - stopATR * atr14 : na
+    alert(syminfo.ticker + " AL sinyali (" + motor + "). Islem ertesi acilista. Onerilen pay %" + str.tostring(agirlik * 100, "#") + (na(stopP) ? "" : ". Stop: " + str.tostring(stopP, format.mintick)), alert.freq_once_per_bar_close)
+
+if strategy.position_size > 0
+    if not tutar
+        strategy.close("AL", comment = not trendUp ? "Trend SAT" : "Filtre SAT")
+        alert(syminfo.ticker + " CIKIS sinyali (" + (not trendUp ? "trend dondu" : "piyasa filtresi kapandi") + "). Ertesi acilista sat.", alert.freq_once_per_bar_close)
+    else if not na(stopP)
+        strategy.exit("S", "AL", stop = stopP)
+
+// Stop ya da sinyalle pozisyon kapandiysa bildir
+if strategy.position_size[1] > 0 and strategy.position_size == 0
+    alert(syminfo.ticker + ": pozisyon kapandi (stop veya sinyal). Gercek hesapta da kapattigini kontrol et.", alert.freq_once_per_bar_close)
+
+if not timeframe.isdaily and barstate.islast
+    label.new(bar_index, high, "Bu strateji gunluk grafik icindir", color = color.orange)
+
+plot(motor != "PMax" ? stLine : na, "Supertrend", color = stUp ? color.teal : color.red, linewidth = 2)
+plot(motor != "Supertrend" ? pmax : na, "PMax", color = pmUp ? color.green : color.maroon, linewidth = 2)
+plot(strategy.position_size > 0 ? stopP : na, "Stop", color = color.orange, style = plot.style_linebr)
+bgcolor(useBtc and not btcOk ? color.new(color.red, 92) : na, title = "Filtre kapali")
