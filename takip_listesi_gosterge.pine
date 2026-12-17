@@ -1,0 +1,63 @@
+//@version=6
+indicator("ST+PMax sinyal (takip listesi alarmi)", shorttitle="ST+PMax Sinyal", overlay=true)
+// TAKIP LISTESI ALARMI icin: sembolden bagimsiz, her sembolde kendi GUNLUK verisiyle calisir.
+// Alarm: Takip listesi alarmi olustururken Condition olarak bu gostergeyi sec, sonra "AL kosulu" veya "CIKIS kosulu".
+// Mesajdaki {{ticker}} sembol adini, {{plot("Pay")}} onerilen payi, {{plot("Stop")}} takip eden stop onerisini yazar.
+// SINIRLAR: Bekleme suresi (cooldown) yok; "Stop" son 22 gunun en yuksek kapanisindan ATR carpani kadar asagidir
+// (strateji dosyasindaki takip eden stopun yaklasigi). Gercek stop emrini borsada kendin girersin. Yatirim tavsiyesi degildir.
+
+motor   = input.string("Supertrend", "Sinyal motoru", options=["Supertrend", "PMax", "Ikisi de"], group="Motor")
+stN     = input.int(10, "Supertrend ATR uzunlugu", minval=1, group="Supertrend")
+stK     = input.float(3.0, "Supertrend carpani", step=0.5, group="Supertrend")
+pmN     = input.int(10, "PMax ATR uzunlugu", minval=1, group="PMax")
+pmK     = input.float(3.0, "PMax ATR carpani", step=0.1, group="PMax")
+pmMA    = input.int(10, "PMax EMA uzunlugu", minval=1, group="PMax")
+useBtc  = input.bool(true, "Piyasa filtresini kullan", group="Filtre ve risk")
+btcSym  = input.symbol("BINANCE:BTCUSDT", "Piyasa filtresi sembolu", group="Filtre ve risk", tooltip="Kripto disi semboller icin filtreyi kapat ya da uygun bir endeks sec.")
+btcN    = input.int(50, "Filtre EMA uzunlugu", minval=2, group="Filtre ve risk")
+stopATR = input.float(3.0, "Stop icin ATR carpani", minval=0.5, step=0.5, group="Filtre ve risk")
+hedef   = input.float(40, "Hedef yillik oynaklik %", minval=5, group="Boyut") / 100
+yilGun  = input.float(365.25, "Yillik gun sayisi (kripto 365, hisse 252)", group="Boyut")
+
+[stLine, stDir] = ta.supertrend(stK, stN)
+stUp = stDir < 0
+
+atrP  = ta.atr(pmN)
+mavg  = ta.ema(hl2, pmMA)
+longStop = mavg - pmK * atrP
+longStopPrev = nz(longStop[1], longStop)
+longStop := mavg > longStopPrev ? math.max(longStop, longStopPrev) : longStop
+shortStop = mavg + pmK * atrP
+shortStopPrev = nz(shortStop[1], shortStop)
+shortStop := mavg < shortStopPrev ? math.min(shortStop, shortStopPrev) : shortStop
+var int pmDir = 1
+pmDir := pmDir == -1 and mavg > shortStopPrev ? 1 : pmDir == 1 and mavg < longStopPrev ? -1 : pmDir
+pmax = pmDir == 1 ? longStop : shortStop
+pmUp = mavg > pmax
+
+trendUp = motor == "Supertrend" ? stUp : motor == "PMax" ? pmUp : stUp and pmUp
+
+btcOk = request.security(btcSym, "1D", close > ta.ema(close, btcN), lookahead = barmerge.lookahead_off)
+izin  = not useBtc or btcOk
+sig   = trendUp and izin and bar_index > 200
+
+r  = math.log(close / close[1])
+m1 = ta.ema(r, 35)
+m2 = ta.ema(r * r, 35)
+vol = math.sqrt(math.max(m2 - m1 * m1, 0)) * math.sqrt(yilGun)
+agirlik = math.min(1, hedef / math.max(vol, 0.01))
+takipStop = ta.highest(close, 22) - stopATR * ta.atr(14)
+
+alKosulu    = sig and not sig[1]
+cikisKosulu = not sig and sig[1]
+
+plot(motor != "PMax" ? stLine : na, "Supertrend", color = stUp ? color.teal : color.red, linewidth = 2)
+plot(motor != "Supertrend" ? pmax : na, "PMax", color = pmUp ? color.green : color.maroon, linewidth = 2)
+plot(agirlik * 100, "Pay", display = display.data_window)
+plot(takipStop, "Stop", display = display.data_window)
+plotshape(alKosulu, "AL", shape.triangleup, location.belowbar, color.green, size = size.small, text = "AL")
+plotshape(cikisKosulu, "CIKIS", shape.triangledown, location.abovebar, color.red, size = size.small, text = "CIKIS")
+bgcolor(useBtc and not btcOk ? color.new(color.red, 92) : na, title = "Piyasa filtresi kapali")
+
+alertcondition(alKosulu, "AL kosulu", "{{ticker}} AL kosulu. Islem ertesi acilista. Onerilen pay %{{plot(\"Pay\")}}. Takip eden stop (baslangic): {{plot(\"Stop\")}}")
+alertcondition(cikisKosulu, "CIKIS kosulu", "{{ticker}} CIKIS kosulu. Ertesi acilista sat.")

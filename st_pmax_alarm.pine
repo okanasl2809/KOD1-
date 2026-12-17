@@ -19,6 +19,7 @@ btcN    = input.int(50, "Filtre EMA uzunlugu", minval=2, group="Filtre ve risk")
 useBtc  = input.bool(true, "Piyasa filtresini kullan", group="Filtre ve risk")
 cool    = input.int(5, "Cikistan sonra yeniden giris icin bekleme (bar)", minval=0, group="Filtre ve risk")
 stopATR = input.float(3.0, "ATR zarar kes carpani (0 = kapali)", minval=0, step=0.5, group="Filtre ve risk")
+stopMod = input.string("Takip eden", "Stop modu", options=["Takip eden", "Sabit"], group="Filtre ve risk", tooltip="Takip eden: stop, giristen sonraki en yuksek kapanistan ATR carpani kadar asagida tutulur ve yalniz yukari tasinir. Sabit: giris anindaki seviyede kalir.")
 useVol  = input.bool(true, "Boyutu oynakliga gore ayarla", group="Boyut")
 hedef   = input.float(40, "Hedef yillik oynaklik %", minval=5, group="Boyut") / 100
 yilGun  = input.float(365.25, "Yillik gun sayisi (kripto 365, hisse 252)", group="Boyut")
@@ -62,10 +63,12 @@ tutar   = trendUp and izin and time >= start and bar_index > 200
 girisOk = tutar and sinceExit > cool
 
 var float stopP = na
+var float hiC = na
 var bool sinyalCikis = false
 if girisOk and strategy.position_size == 0
     strategy.entry("AL", strategy.long, qty = strategy.equity * agirlik * 0.99 / close)
     stopP := stopATR > 0 ? close - stopATR * atr14 : na
+    hiC := close
     sinyalCikis := false
     // Stop, giris emriyle ayni barda verilir: ilk barda da korumali olur
     if not na(stopP)
@@ -78,6 +81,12 @@ if strategy.position_size > 0
         sinyalCikis := true
         alert(syminfo.ticker + " CIKIS sinyali (" + (not trendUp ? "trend dondu" : "piyasa filtresi kapandi") + "). Ertesi acilista sat.", alert.freq_once_per_bar_close)
     else if not na(stopP)
+        if stopMod == "Takip eden"
+            hiC := math.max(hiC, close)
+            yeniStop = hiC - stopATR * atr14
+            if yeniStop > stopP
+                stopP := yeniStop
+                alert(syminfo.ticker + ": STOP YUKSELDI -> " + str.tostring(stopP, format.mintick) + ". Borsadaki stop emrini bu seviyeye guncelle.", alert.freq_once_per_bar_close)
         strategy.exit("S", "AL", stop = stopP)
 
 // Sinyal olmadan kapandiysa stop calismistir
