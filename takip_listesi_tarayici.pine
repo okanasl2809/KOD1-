@@ -1,0 +1,94 @@
+//@version=6
+indicator("Takip listesi tarayici (ST/PMax alarmli)", shorttitle="ST+PMax Tarayici", overlay=true)
+// GUNLUK grafikte kullan. Tek alarm tum listeyi izler: durum degisince sembol adiyla bildirir.
+// ALARM: Alarm olustururken Condition = bu gosterge, secenek = "alert() function calls only".
+// SINIRLAR: Bekleme suresi (cooldown) ve gercek zarar kes emri burada yok; stop fiyati sadece mesajda onerilir.
+// Strateji dosyasi (st_pmax_alarm.pine) ile ayni motor mantigini kullanir. Yatirim tavsiyesi degildir.
+
+motor   = input.string("Supertrend", "Sinyal motoru", options=["Supertrend", "PMax", "Ikisi de"], group="Motor")
+stN     = input.int(10, "Supertrend ATR uzunlugu", minval=1, group="Supertrend")
+stK     = input.float(3.0, "Supertrend carpani", step=0.5, group="Supertrend")
+pmN     = input.int(10, "PMax ATR uzunlugu", minval=1, group="PMax")
+pmK     = input.float(3.0, "PMax ATR carpani", step=0.1, group="PMax")
+pmMA    = input.int(10, "PMax EMA uzunlugu", minval=1, group="PMax")
+useBtc  = input.bool(true, "Piyasa filtresini kullan", group="Filtre ve risk")
+btcSym  = input.symbol("BINANCE:BTCUSDT", "Piyasa filtresi sembolu", group="Filtre ve risk")
+btcN    = input.int(50, "Filtre EMA uzunlugu", minval=2, group="Filtre ve risk")
+stopATR = input.float(3.0, "Mesajdaki stop icin ATR carpani", minval=0, step=0.5, group="Filtre ve risk")
+hedef   = input.float(40, "Hedef yillik oynaklik %", minval=5, group="Boyut") / 100
+yilGun  = input.float(365.25, "Yillik gun sayisi (kripto 365, hisse 252)", group="Boyut")
+showTbl = input.bool(true, "Durum tablosunu goster", group="Gorunum")
+
+s1  = input.symbol("BINANCE:BTCUSDT", "Sembol 1", group="Takip listesi")
+s2  = input.symbol("BINANCE:ETHUSDT", "Sembol 2", group="Takip listesi")
+s3  = input.symbol("BINANCE:SOLUSDT", "Sembol 3", group="Takip listesi")
+s4  = input.symbol("BINANCE:BNBUSDT", "Sembol 4", group="Takip listesi")
+s5  = input.symbol("BINANCE:XRPUSDT", "Sembol 5", group="Takip listesi")
+s6  = input.symbol("BINANCE:AVAXUSDT", "Sembol 6", group="Takip listesi")
+s7  = input.symbol("BINANCE:LINKUSDT", "Sembol 7", group="Takip listesi")
+s8  = input.symbol("BINANCE:ADAUSDT", "Sembol 8", group="Takip listesi")
+s9  = input.symbol("BINANCE:DOGEUSDT", "Sembol 9", group="Takip listesi")
+s10 = input.symbol("BINANCE:TRXUSDT", "Sembol 10", group="Takip listesi")
+
+// Her sembol icin: [trend yukari mi, kapanis, ATR(14), onerilen agirlik]
+sinyal(string motor_, int stN_, float stK_, int pmN_, float pmK_, int pmMA_, float hedef_, float yilGun_) =>
+    [sl, sd] = ta.supertrend(stK_, stN_)
+    stUp = sd < 0
+    atrP = ta.atr(pmN_)
+    mavg = ta.ema(hl2, pmMA_)
+    longStop = mavg - pmK_ * atrP
+    longStopPrev = nz(longStop[1], longStop)
+    longStop := mavg > longStopPrev ? math.max(longStop, longStopPrev) : longStop
+    shortStop = mavg + pmK_ * atrP
+    shortStopPrev = nz(shortStop[1], shortStop)
+    shortStop := mavg < shortStopPrev ? math.min(shortStop, shortStopPrev) : shortStop
+    var int pmDir = 1
+    pmDir := pmDir == -1 and mavg > shortStopPrev ? 1 : pmDir == 1 and mavg < longStopPrev ? -1 : pmDir
+    pmax = pmDir == 1 ? longStop : shortStop
+    pmUp = mavg > pmax
+    up = motor_ == "Supertrend" ? stUp : motor_ == "PMax" ? pmUp : stUp and pmUp
+    r = math.log(close / close[1])
+    m1 = ta.ema(r, 35)
+    m2 = ta.ema(r * r, 35)
+    vol = math.sqrt(math.max(m2 - m1 * m1, 0)) * math.sqrt(yilGun_)
+    agirlik = math.min(1, hedef_ / math.max(vol, 0.01))
+    [up, close, ta.atr(14), agirlik]
+
+tickerAd(string s) =>
+    parts = str.split(s, ":")
+    array.get(parts, array.size(parts) - 1)
+
+btcOk = request.security(btcSym, "1D", close > ta.ema(close, btcN), lookahead = barmerge.lookahead_off)
+izin  = not useBtc or btcOk
+
+syms = array.from(s1, s2, s3, s4, s5, s6, s7, s8, s9, s10)
+n = array.size(syms)
+var prevSig = array.new_bool(n, false)
+var table tbl = table.new(position.top_right, 3, n + 1, border_width = 1)
+
+if showTbl and barstate.islast
+    table.cell(tbl, 0, 0, "Sembol", text_color = color.white, bgcolor = color.new(color.gray, 40))
+    table.cell(tbl, 1, 0, "Durum", text_color = color.white, bgcolor = color.new(color.gray, 40))
+    table.cell(tbl, 2, 0, "Pay %", text_color = color.white, bgcolor = color.new(color.gray, 40))
+
+for i = 0 to n - 1
+    sym = array.get(syms, i)
+    [up, c, a, w] = request.security(sym, timeframe.period, sinyal(motor, stN, stK, pmN, pmK, pmMA, hedef, yilGun), lookahead = barmerge.lookahead_off)
+    sig  = up and izin
+    prev = array.get(prevSig, i)
+    ad   = tickerAd(sym)
+    if barstate.isconfirmed and sig and not prev
+        stopTxt = stopATR > 0 ? ". Stop: " + str.tostring(c - stopATR * a, format.mintick) : ""
+        alert(ad + " AL kosulu (" + motor + "). Islem ertesi acilista. Onerilen pay %" + str.tostring(w * 100, "#") + stopTxt, alert.freq_once_per_bar_close)
+    if barstate.isconfirmed and not sig and prev
+        alert(ad + " CIKIS kosulu (" + (up ? "piyasa filtresi kapandi" : "trend dondu") + "). Ertesi acilista sat.", alert.freq_once_per_bar_close)
+    if barstate.isconfirmed
+        array.set(prevSig, i, sig)
+    if showTbl and barstate.islast
+        table.cell(tbl, 0, i + 1, ad, text_color = color.white)
+        table.cell(tbl, 1, i + 1, sig ? "AL" : "BEKLE", text_color = color.white, bgcolor = sig ? color.new(color.green, 30) : color.new(color.red, 50))
+        table.cell(tbl, 2, i + 1, sig ? str.tostring(w * 100, "#") : "-", text_color = color.white)
+
+bgcolor(useBtc and not btcOk ? color.new(color.red, 92) : na, title = "Piyasa filtresi kapali")
+if not timeframe.isdaily and barstate.islast
+    label.new(bar_index, high, "Bu tarayici gunluk grafik icindir", color = color.orange)
