@@ -1,0 +1,49 @@
+//@version=6
+strategy("Supertrend v2 (bekleme + opsiyonel stop)", shorttitle="ST v2", overlay=true, initial_capital=10000, commission_type=strategy.commission.percent, commission_value=0.2, process_orders_on_close=false, calc_on_every_tick=false, pyramiding=0)
+// GUNLUK grafikte kullan. Sinyal gunluk kapanista olusur, islem sonraki acilista yapilir.
+// Komisyon %0,20 = %0,15 komisyon + yaklasik %0,05 kayma payi (taraf basi).
+// Yatirim tavsiyesi degildir. Once sanal parayla izle.
+stN     = input.int(10, "Supertrend ATR uzunlugu", minval=1)
+stK     = input.float(3.0, "Supertrend carpani", step=0.5)
+btcSym  = input.symbol("BINANCE:BTCUSDT", "Piyasa filtresi sembolu")
+btcN    = input.int(50, "Filtre EMA uzunlugu", minval=2)
+useBtc  = input.bool(true, "Piyasa filtresini kullan")
+useVol  = input.bool(true, "Boyutu oynakliga gore ayarla")
+hedef   = input.float(40, "Hedef yillik oynaklik %", minval=5) / 100
+start   = input.time(timestamp("2018-06-01 00:00 +0000"), "Baslangic")
+cool    = input.int(5, "Cikistan sonra yeniden giris icin bekleme (bar)", minval=0)
+stopATR = input.float(0, "ATR zarar kes carpani (0 = kapali)", minval=0, step=0.5)
+yilGun  = input.float(365.25, "Yillik gun sayisi (kripto 365, hisse 252)")
+
+[stLine, stDir] = ta.supertrend(stK, stN)
+stUp  = stDir < 0
+atr14 = ta.atr(14)
+btcOk = request.security(btcSym, "1D", close > ta.ema(close, btcN), lookahead=barmerge.lookahead_off)
+izin  = not useBtc or btcOk
+
+r  = math.log(close / close[1])
+m1 = ta.ema(r, 35)
+m2 = ta.ema(r * r, 35)
+vol = math.sqrt(math.max(m2 - m1 * m1, 0)) * math.sqrt(yilGun)
+agirlik = useVol ? math.min(1, hedef / math.max(vol, 0.01)) : 1.0
+
+sinceExit = strategy.closedtrades > 0 ? bar_index - strategy.closedtrades.exit_bar_index(strategy.closedtrades - 1) : 9999
+tutar   = stUp and izin and time >= start and bar_index > 200
+girisOk = tutar and sinceExit > cool
+
+var float stopP = na
+if girisOk and strategy.position_size == 0
+    strategy.entry("AL", strategy.long, qty = strategy.equity * agirlik * 0.99 / close)
+    stopP := stopATR > 0 ? close - stopATR * atr14 : na
+    alert(syminfo.ticker + ": AL kosulu olustu. Onerilen pay %" + str.tostring(agirlik * 100, "#") + (na(stopP) ? "" : " Stop: " + str.tostring(stopP, format.mintick)), alert.freq_once_per_bar_close)
+if strategy.position_size > 0
+    if not tutar
+        strategy.close("AL", comment = not stUp ? "Supertrend SAT" : "Filtre SAT")
+        alert(syminfo.ticker + ": CIKIS kosulu olustu", alert.freq_once_per_bar_close)
+    else if not na(stopP)
+        strategy.exit("S", "AL", stop = stopP)
+
+if not timeframe.isdaily and barstate.islast
+    label.new(bar_index, high, "Bu strateji gunluk grafik icindir", color = color.orange)
+plot(stLine, "Supertrend", color = stUp ? color.teal : color.red, linewidth = 2)
+bgcolor(useBtc and not btcOk ? color.new(color.red, 92) : na, title = "Filtre kapali")
