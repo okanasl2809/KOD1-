@@ -79,6 +79,7 @@ density     = input.string("Normal", "Sinyal yoğunluğu", options=["Sade", "Nor
 onlyClosed  = input.bool(true, "Sinyalleri sadece kapanmış mumda ver", group=grpG, tooltip="Kapalıysa sinyaller mum içinde belirip kaybolabilir (repaint); simülasyon ve alarm yine sadece kapanmış mumda çalışır.")
 showOnPrice = input.bool(true, "Sinyalleri fiyat grafiğinde de göster", group=grpG)
 showLevels  = input.bool(true, "Açık işlemin stop/hedef çizgilerini fiyatta göster", group=grpG)
+showStopLbl = input.bool(true, "Stop etiketleri: girişte, her yükselişte ve sağ kenarda güncel stop", group=grpG)
 showTable   = input.bool(true, "Durum tablosu", group=grpG)
 showTrStats = input.bool(true, "Tabloda tetikleyici bazında başarı", group=grpG)
 tblPos      = input.string("Sağ üst", "Tablo konumu", options=["Sağ üst", "Sağ alt", "Sol üst", "Sol alt"], group=grpG)
@@ -549,6 +550,16 @@ plot(showLevels and side != 0 ? eEntry : na, "Giriş", color=color.new(cGry, 30)
 plotchar(showOnPrice and showLevels and xTP, "Hedef vuruldu", "✔", location.abovebar, cUp, size=size.tiny, force_overlay=true)
 plotchar(showOnPrice and showLevels and xSL, "Stop vuruldu", "✖", location.belowbar, cDn, size=size.tiny, force_overlay=true)
 
+// Stop etiketleri: giriste ilk stop, takip her yukseldiginde yeni seviye, sag kenarda guncel stop
+if showStopLbl and showOnPrice and opened
+    label.new(bar_index, eStop, (side == 1 ? "İLK STOP " : "İLK STOP ") + str.tostring(eStop, format.mintick), style=side == 1 ? label.style_label_up : label.style_label_down, color=color.new(cDn, 10), textcolor=color.white, size=size.small, force_overlay=true)
+if showStopLbl and showOnPrice and trailMoved
+    label.new(bar_index, eStop, "▲ " + str.tostring(eStop, format.mintick), style=side == 1 ? label.style_label_up : label.style_label_down, color=color.new(color.orange, 20), textcolor=color.white, size=size.tiny, force_overlay=true)
+var label curLbl = na
+if showStopLbl and barstate.islast
+    label.delete(curLbl)
+    curLbl := side != 0 ? label.new(bar_index, eStop, "STOP " + str.tostring(eStop, format.mintick) + (trailed ? " (takipte)" : ""), style=label.style_label_left, color=trailed ? color.orange : cDn, textcolor=color.white, size=size.small, force_overlay=true) : na
+
 plot(ctx, "Bağlam skoru", display=display.data_window)
 plot(adxV, "ADX", display=display.data_window)
 plot(scoreL, "Alım güç skoru", display=display.data_window)
@@ -631,6 +642,7 @@ if useAlertFn and barstate.isconfirmed
         string tpTxt = useTP ? " hedef " + str.tostring(close - rrT * distS, format.mintick) : ""
         string trTxt = trailOn ? " takip: +" + str.tostring(trailAct, "#.#") + "R sonra " + str.tostring(trailAtr, "#.#") + "xATR" : ""
         m := f_add(m, true, "SATIŞ YÖNLÜ — " + f_grade(scoreS) + " (" + str.tostring(scoreS) + "/100) — " + f_trigName(trigS) + " — bağlam " + str.tostring(ctx) + " — giriş " + str.tostring(close, format.mintick) + " stop " + str.tostring(stp, format.mintick) + tpTxt + trTxt)
+    m := f_add(m, buySig and not opened and side == 1, "açık LONG zaten var — güncel stop " + str.tostring(eStop, format.mintick))
     string sd = exitSide == 1 ? "LONG" : "SHORT"
     m := f_add(m, xTP, sd + " ÇIKIŞ: HEDEF vuruldu (" + str.tostring(exitR, "#.0#") + "R)")
     m := f_add(m, xSL and xTr, sd + " ÇIKIŞ: TAKİPLİ STOP vuruldu (" + str.tostring(exitR, "#.0#") + "R)")
