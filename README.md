@@ -7,6 +7,7 @@
 | `tsi_choch_strategy.pine` | Strateji | Sadece TSI + CHoCH'tan oluşan önceki basit strateji. |
 | `tsi_choch.pine` | Gösterge | Orijinal TSI oversold → CHoCH göstergesi. |
 | `obv_trend_uyumsuzluk_sikisma.pine` | Gösterge (v4) | OBV trend çizgisi, kırılım, uyumsuzluk ve sıkışma alarmları. |
+| `birikim_sikisma_supertrend_alarm.pine` | Gösterge (v6) | İzleme listesi alarmı (1 saatlik): OBV birikimi, OBV/TSI/MFI uyumsuzluk, sıkışma kırılımı, TSI dibi + 200/610 günlük, Supertrend AL/SAT ve yapıya göre stop. |
 
 ## Kurulum
 1. TradingView → Pine Editor → dosya içeriğini yapıştır → *Add to chart*.

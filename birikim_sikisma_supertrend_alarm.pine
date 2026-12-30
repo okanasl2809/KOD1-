@@ -1,0 +1,359 @@
+//@version=6
+// BİRİKİM + SIKIŞMA + SUPERTREND ALARM SİSTEMİ
+// Kullanım: grafiği 1 SAAT yap, göstergeyi ekle, izleme listesine
+//           "Any alert() function call" (Herhangi bir alarm() fonksiyonu çağrısı) alarmı kur.
+// Tüm sinyaller KAPANMIŞ mumla hesaplanır (üst zaman dilimleri dahil, repaint yok).
+// Üst zaman dilimi sinyali, o mum kapandıktan sonraki ilk grafik mumu kapanışında gelir.
+indicator("Birikim + Sıkışma + Supertrend Alarm", shorttitle="BSS Alarm", overlay=true, max_labels_count=500)
+
+// ───────────── Ayarlar ─────────────
+gA = "Alarm"
+lvlTxt   = input.string("Güçlü + Supertrend", "Hangi alarmlar gelsin", options=["Sadece Supertrend AL/SAT/STOP", "Güçlü + Supertrend", "Hepsi (ham sinyaller dahil)"], group=gA)
+use1h    = input.bool(true, "1 saat", group=gA, inline="tf")
+use4h    = input.bool(true, "4 saat", group=gA, inline="tf")
+useD     = input.bool(true, "Günlük", group=gA, inline="tf")
+useW     = input.bool(true, "Haftalık", group=gA, inline="tf")
+useM     = input.bool(true, "Aylık", group=gA, inline="tf")
+
+gO = "OBV birikimi"
+obvMin   = input.float(0.15, "En az OBV gücü (net OBV artışı / toplam hacim)", step=0.05, group=gO)
+pxMax    = input.float(5.0, "Fiyat en fazla % yükselmiş olsun", step=1, group=gO)
+
+gV = "Uyumsuzluk (OBV, TSI, MFI)"
+pvL      = input.int(5, "Dip/tepe: sol mum", minval=2, group=gV)
+pvR      = input.int(3, "Dip/tepe: sağ mum (onay gecikmesi)", minval=1, group=gV)
+dvMin    = input.int(5, "İki dip arası en az mum", group=gV)
+dvMax    = input.int(60, "İki dip arası en fazla mum", group=gV)
+keepBars = input.int(5, "Uyumsuzluk kaç mum geçerli sayılsın", minval=1, group=gV)
+
+gS = "Sıkışma"
+sqPct    = input.int(20, "Bant genişliği en dar yüzde kaçlık dilimde", minval=5, maxval=50, group=gS)
+sqKeep   = input.int(10, "Sıkışma kaç mum hatırlansın", minval=1, group=gS)
+volBreak = input.float(1.5, "Kırılımda hacim (20 mum ortalamasının katı)", step=0.1, group=gS)
+
+gT = "TSI dip + 200 / 610 günlük"
+tsiLvl   = input.float(-35, "TSI dip eşiği", step=1, group=gT)
+tsiDays  = input.int(180, "TSI dibi kaç gün hatırlansın", minval=10, group=gT)
+maType   = input.string("EMA", "Ortalama türü", options=["EMA", "SMA"], group=gT)
+volMA    = input.float(1.5, "Ortalama kırılımında günlük hacim katı", step=0.1, group=gT)
+
+gR = "Supertrend ve stop"
+stLen    = input.int(10, "Supertrend ATR periyodu", group=gR)
+stMul    = input.float(3.0, "Supertrend çarpanı", step=0.1, group=gR)
+swL      = input.int(8, "Yapı dip/tepe: sol", group=gR)
+swR      = input.int(3, "Yapı dip/tepe: sağ", group=gR)
+minAtr   = input.float(1.5, "Stop en az kaç ATR uzakta (fake koruması)", step=0.1, group=gR)
+maxAtr   = input.float(4.0, "Stop en fazla kaç ATR uzakta", step=0.5, group=gR)
+bufAtr   = input.float(0.3, "Yapı seviyesinin altına pay (ATR)", step=0.1, group=gR)
+setupKeep = input.int(48, "Kurulum kaç mum sonraya kadar Supertrend AL bekler", minval=1, group=gR)
+
+// ───────────── Yardımcılar ─────────────
+// Uyumsuzluk: fiyat dipleri/tepeleri ile osilatörün karşılaştırılması
+f_div(float osc) =>
+    float pl = ta.pivotlow(low, pvL, pvR)
+    float ph = ta.pivothigh(high, pvL, pvR)
+    bool fl = not na(pl)
+    bool fh = not na(ph)
+    float o = osc[pvR]
+    int x = bar_index - pvR
+    float l1 = ta.valuewhen(fl, pl, 1)
+    float l2 = ta.valuewhen(fl, pl, 2)
+    float ol1 = ta.valuewhen(fl, o, 1)
+    float ol2 = ta.valuewhen(fl, o, 2)
+    int xl1 = ta.valuewhen(fl, x, 1)
+    float h1 = ta.valuewhen(fh, ph, 1)
+    float oh1 = ta.valuewhen(fh, o, 1)
+    int xh1 = ta.valuewhen(fh, x, 1)
+    bool okL = fl and x - xl1 >= dvMin and x - xl1 <= dvMax
+    bool okH = fh and x - xh1 >= dvMin and x - xh1 <= dvMax
+    bool reg = okL and pl < l1 and o > ol1
+    bool hid = okL and pl > l1 and o < ol1
+    bool kad = reg and l1 <= l2 and ol1 > ol2
+    bool bReg = okH and ph > h1 and o < oh1
+    bool bHid = okH and ph < h1 and o > oh1
+    [ta.barssince(reg) < keepBars, ta.barssince(hid) < keepBars, ta.barssince(kad) < keepBars, ta.barssince(bReg or bHid) < keepBars]
+
+f_bit(bool c, int b) => c ? b : 0
+f_has(int m, int b) => math.floor(m / b) % 2 == 1
+
+// Bir zaman dilimindeki tüm durumlar: bit maskesi, OBV gücü, son TSI dip zamanı
+f_tf(int len, int sqLen) =>
+    float obv = ta.obv
+    float volSum = math.sum(volume, len)
+    float obvStr = volSum > 0 ? (obv - obv[len]) / volSum : na
+    float pxChg = (close / close[len] - 1) * 100
+    float oHi = ta.highest(obv, len)
+    float oLo = ta.lowest(obv, len)
+    float pHi = ta.highest(high, len)
+    float pLo = ta.lowest(low, len)
+    float obvPos = oHi > oLo ? (obv - oLo) / (oHi - oLo) : na
+    float pxPos = pHi > pLo ? (close - pLo) / (pHi - pLo) : na
+    bool accum = obvStr >= obvMin and pxChg <= pxMax and obvPos >= 0.7
+    bool holdUp = pxChg < -10 and pxPos <= 0.35 and obvPos >= 0.6
+
+    float tsi = ta.tsi(close, 13, 25) * 100
+    float mfi = ta.mfi(hlc3, 14)
+    [oReg, oHid, oKad, oBear] = f_div(obv)
+    [tReg, tHid, tKad, tBear] = f_div(tsi)
+    [mReg, mHid, mKad, mBear] = f_div(mfi)
+
+    float basis = ta.sma(close, 20)
+    float dev = 2.0 * ta.stdev(close, 20)
+    float bbw = basis != 0 ? 2 * dev / basis : na
+    float rank = ta.percentrank(bbw, sqLen)
+    bool sq = rank <= sqPct
+    bool sqRecent = ta.barssince(sq) <= sqKeep
+    float vAvg = ta.sma(volume, 20)
+    bool volOk = volume >= volBreak * vAvg[1]
+    bool brUp = sqRecent[1] and close > basis + dev and close[1] <= basis[1] + dev[1] and volOk
+    bool brDn = sqRecent[1] and close < basis - dev and close[1] >= basis[1] - dev[1] and volOk
+
+    int deepT = ta.valuewhen(tsi <= tsiLvl, time, 0)
+
+    int m = f_bit(accum, 1) + f_bit(holdUp, 2) + f_bit(oReg, 4) + f_bit(oHid, 8) + f_bit(oKad, 16) + f_bit(tReg or tKad, 32) + f_bit(tHid, 64) + f_bit(mReg or mKad, 128) + f_bit(mHid, 256) + f_bit(sqRecent, 512) + f_bit(brUp, 1024) + f_bit(brDn, 2048) + f_bit(oBear, 4096) + f_bit(tBear, 8192) + f_bit(mBear, 16384)
+    [m, obvStr, deepT]
+
+// Üst zaman dilimi: yalnızca KAPANMIŞ mum ( [1] + lookahead_on )
+f_closed(int len, int sqLen) =>
+    [m, s, d] = f_tf(len, sqLen)
+    [m[1], s[1], d[1]]
+
+// Günlük 200 / 610 ortalama kırılımı
+f_ma() =>
+    float e2 = ta.ema(close, 200)
+    float s2 = ta.sma(close, 200)
+    float e6 = ta.ema(close, 610)
+    float s6 = ta.sma(close, 610)
+    float a = bar_index >= 199 ? (maType == "EMA" ? e2 : s2) : na
+    float b = bar_index >= 609 ? (maType == "EMA" ? e6 : s6) : na
+    bool vOk = volume >= volMA * ta.sma(volume, 20)[1]
+    bool x200 = close > a and close[1] <= a[1] and vOk
+    bool x610 = close > b and close[1] <= b[1] and vOk
+    bool above200 = close > a
+    [x200[1], x610[1], above200[1], na(b[1]), time[1]]
+
+// ───────────── Veriler ─────────────
+int chartSec = timeframe.in_seconds()
+
+[c_m, c_s, c_d] = f_tf(60, 100)
+[h4m, h4s, h4d] = request.security(syminfo.tickerid, "240", f_closed(60, 100), lookahead=barmerge.lookahead_on)
+[dm, ds, dd] = request.security(syminfo.tickerid, "D", f_closed(60, 100), lookahead=barmerge.lookahead_on)
+[wm, ws, wd] = request.security(syminfo.tickerid, "W", f_closed(26, 52), lookahead=barmerge.lookahead_on)
+[mm, ms, md] = request.security(syminfo.tickerid, "M", f_closed(12, 24), lookahead=barmerge.lookahead_on)
+[x200, x610, above200, no610, dTime] = request.security(syminfo.tickerid, "D", f_ma(), lookahead=barmerge.lookahead_on)
+
+// Grafik zaman diliminden küçük olanlar kullanılmaz; aynı olan yerel hesaplanır
+string[] names = array.from("1S", "4S", "Günlük", "Haftalık", "Aylık")
+int[] secs = array.from(3600, 14400, 86400, 604800, 2628003)
+bool[] on = array.from(use1h, use4h, useD, useW, useM)
+int[] masks = array.from(chartSec == 3600 ? c_m : 0, chartSec == 14400 ? c_m : h4m, chartSec == 86400 ? c_m : dm, chartSec == 604800 ? c_m : wm, chartSec >= 2419200 ? c_m : mm)
+float[] strs = array.from(c_s, h4s, ds, ws, ms)
+
+var int[] prev = array.new_int(5, 0)
+
+f_new(int m, int p, int b) => f_has(m, b) and not f_has(p, b)
+
+// ───────────── Olayları topla ─────────────
+string top = ""      // ⭐⭐⭐ en güçlü
+string strong = ""   // ⭐⭐ güçlü
+string raw = ""      // ⭐ ham
+bool bullSetup = false
+bool bearSetup = false
+
+for i = 0 to 4
+    if on.get(i) and secs.get(i) >= chartSec
+        int m = nz(masks.get(i))
+        int p = prev.get(i)
+        string tf = names.get(i)
+
+        bool bull = f_has(m, 1) or f_has(m, 2) or f_has(m, 4) or f_has(m, 8) or f_has(m, 16) or f_has(m, 32) or f_has(m, 64) or f_has(m, 128) or f_has(m, 256)
+        bool bear = f_has(m, 4096) or f_has(m, 8192) or f_has(m, 16384)
+        bool sq = f_has(m, 512)
+
+        // Yeni oluşan boğa sinyallerinin listesi
+        string list = ""
+        list += f_new(m, p, 1) ? "OBV birikimi (güç " + str.tostring(strs.get(i), "#.##") + "), " : ""
+        list += f_new(m, p, 2) ? "fiyat düştü ama OBV tutunuyor, " : ""
+        list += f_new(m, p, 16) ? "OBV kademeli uyumsuzluk, " : f_new(m, p, 4) ? "OBV boğa uyumsuzluk, " : ""
+        list += f_new(m, p, 8) ? "OBV gizli boğa, " : ""
+        list += f_new(m, p, 32) ? "TSI boğa uyumsuzluk, " : ""
+        list += f_new(m, p, 64) ? "TSI gizli boğa, " : ""
+        list += f_new(m, p, 128) ? "MFI boğa uyumsuzluk, " : ""
+        list += f_new(m, p, 256) ? "MFI gizli boğa, " : ""
+
+        if f_new(m, p, 1024)
+            if bull
+                top += "\n" + tf + ": SIKIŞMA YUKARI KIRILDI + birikim/uyumsuzluk var"
+            else
+                strong += "\n" + tf + ": sıkışma yukarı kırıldı (hacimli)"
+        if list != ""
+            if sq
+                strong += "\n" + tf + " (sıkışmada): " + list
+            else
+                raw += "\n" + tf + ": " + list
+        if f_new(m, p, 2048)
+            strong += "\n" + tf + ": sıkışma AŞAĞI kırıldı (hacimli)"
+        if bear and not (f_has(p, 4096) or f_has(p, 8192) or f_has(p, 16384))
+            raw += "\n" + tf + ": ayı uyumsuzluğu"
+
+        // Supertrend için kurulum: güçlü bir durum (sıkışma veya net birikim ile)
+        if (bull and sq) or f_has(m, 1) or f_has(m, 16) or f_has(m, 1024)
+            bullSetup := true
+        if (bear and sq) or f_has(m, 2048)
+            bearSetup := true
+
+// ───────────── TSI dibi → 200 → 610 ─────────────
+int lastDeep = int(math.max(nz(chartSec == 14400 ? c_d : h4d), nz(chartSec == 86400 ? c_d : dd), nz(chartSec == 604800 ? c_d : wd)))
+bool deepRecent = lastDeep > 0 and time - lastDeep <= tsiDays * 86400000
+bool newDay = ta.change(dTime) != 0
+var int t200 = na
+if newDay and x200 and deepRecent
+    t200 := dTime
+    top += "\nTSI dibinden sonra 200 günlük ortalama HACİMLE aşıldı" + (no610 ? " (610 günlük için veri yetersiz)" : "")
+    bullSetup := true
+if newDay and x610 and not na(t200) and deepRecent
+    top += "\nTSI dibi → 200 → şimdi 610 günlük ortalama HACİMLE aşıldı"
+    bullSetup := true
+
+// ───────────── Yapı: HH / HL / LH / LL, CHoCH, Order Block ─────────────
+float atr = ta.atr(14)
+float sl_p = ta.pivotlow(low, swL, swR)
+float sh_p = ta.pivothigh(high, swL, swR)
+var float lastLow = na
+var float prevLow = na
+var float lastHigh = na
+var float prevHigh = na
+bool newLow = not na(sl_p)
+if newLow
+    prevLow := lastLow
+    lastLow := sl_p
+if not na(sh_p)
+    prevHigh := lastHigh
+    lastHigh := sh_p
+string lowTag = na(prevLow) ? "" : lastLow > prevLow ? "HL" : "LL"
+string highTag = na(prevHigh) ? "" : lastHigh > prevHigh ? "HH" : "LH"
+
+bool bos = ta.crossover(close, lastHigh)
+bool choch = bos and highTag == "LH"
+
+// Boğa order block: yapıyı yukarı kıran hareketten önceki son düşüş mumu
+var float obLow = na
+var float obHigh = na
+var float redLo = na
+var float redHi = na
+if close < open
+    redLo := low
+    redHi := high
+if bos
+    obLow := redLo
+    obHigh := redHi
+if close < obLow
+    obLow := na
+    obHigh := na
+
+// ───────────── Supertrend, giriş ve stop ─────────────
+[st, dir] = ta.supertrend(stMul, stLen)
+bool stBuy = dir < 0 and dir[1] > 0
+bool stSell = dir > 0 and dir[1] < 0
+
+int sinceBull = ta.barssince(bullSetup)
+int sinceBear = ta.barssince(bearSetup)
+bool bullOk = sinceBull <= setupKeep
+bool bearOk = sinceBear <= setupKeep
+
+// Aday seviye: giriş altındaki en yakın ama yeterince uzak yapı
+f_pick(float best, float lvl, float entry, float a) =>
+    float s = lvl - bufAtr * a
+    float dist = entry - s
+    bool ok = not na(s) and dist >= minAtr * a and dist <= maxAtr * a
+    ok and (na(best) or s > best) ? s : best
+
+var bool inPos = false
+var float entry = na
+var float stop = na
+var float tp1 = na
+var bool tp1Done = false
+string trade = ""
+
+if barstate.isconfirmed
+    if inPos
+        // Stop, mum KAPANIŞI ile çalışır (iğne fake'lerine takılmamak için)
+        if close < stop
+            trade += "\n🛑 STOP: kapanış " + str.tostring(close, format.mintick) + " < " + str.tostring(stop, format.mintick) + " | sonuç %" + str.tostring((close / entry - 1) * 100, "#.##")
+            inPos := false
+        else if stSell
+            trade += "\n🔻 SUPERTREND SAT, pozisyondan çıkış: " + str.tostring(close, format.mintick) + " | sonuç %" + str.tostring((close / entry - 1) * 100, "#.##")
+            inPos := false
+        else
+            if not tp1Done and close >= tp1
+                tp1Done := true
+                stop := math.max(stop, entry)
+                trade += "\n🎯 2R hedefe ulaşıldı: stop girişe çekildi (" + str.tostring(entry, format.mintick) + ")"
+            // Yeni yükselen dip oluştukça stop yukarı taşınır
+            if newLow and sl_p - bufAtr * atr > stop and close - (sl_p - bufAtr * atr) >= minAtr * atr
+                stop := sl_p - bufAtr * atr
+                trade += "\n⬆️ Yeni dip onaylandı, stop yükseldi: " + str.tostring(stop, format.mintick)
+    if not inPos and stBuy and bullOk
+        float best = na
+        best := f_pick(best, lastLow, close, atr)
+        best := f_pick(best, obLow, close, atr)
+        best := f_pick(best, st, close, atr)
+        string src = "yapı/OB/Supertrend"
+        if na(best)
+            // Uygun yapı yoksa: çok yakınsa en az mesafe, çok uzaksa en fazla mesafe
+            bool tooClose = not na(lastLow) and close - lastLow < maxAtr * atr
+            best := close - (tooClose ? minAtr : maxAtr) * atr
+            src := tooClose ? "ATR (yapı çok yakın)" : "ATR (yapı çok uzak)"
+        inPos := true
+        entry := close
+        stop := best
+        tp1 := close + 2 * (close - best)
+        tp1Done := false
+        trade += "\n✅ SUPERTREND AL + kurulum var\nGiriş " + str.tostring(close, format.mintick) + " | STOP " + str.tostring(best, format.mintick) + " (-%" + str.tostring((1 - best / close) * 100, "#.##") + ", " + src + ")\n2R hedef " + str.tostring(tp1, format.mintick) + " | Yapı: " + highTag + "/" + lowTag + (choch ? " + CHoCH" : "")
+    else if not inPos and stSell and bearOk
+        trade += "\n⛔ SUPERTREND SAT + olumsuz kurulum (ayı uyumsuzluk / aşağı kırılım)"
+
+// ───────────── Alarm ─────────────
+if barstate.isconfirmed
+    int lvl = lvlTxt == "Sadece Supertrend AL/SAT/STOP" ? 1 : lvlTxt == "Güçlü + Supertrend" ? 2 : 3
+    string msg = trade
+    if lvl >= 2
+        msg += top != "" ? "\n⭐⭐⭐ ÜST SEVİYE" + top : ""
+        msg += strong != "" ? "\n⭐⭐" + strong : ""
+    if lvl >= 3 and raw != ""
+        msg += "\n⭐" + raw
+    if msg != ""
+        alert(syminfo.ticker + " | fiyat " + str.tostring(close, format.mintick) + msg, alert.freq_once_per_bar_close)
+    for i = 0 to 4
+        prev.set(i, nz(masks.get(i)))
+
+// ───────────── Görsel ─────────────
+plot(st, "Supertrend", color=dir < 0 ? color.teal : color.red, linewidth=2)
+plot(inPos ? stop : na, "Stop", color=color.orange, style=plot.style_linebr, linewidth=2)
+plot(inPos ? tp1 : na, "2R hedef", color=color.new(color.green, 40), style=plot.style_linebr)
+plotshape(stBuy and inPos and entry == close, "AL", shape.labelup, location.belowbar, color.green, text="AL", textcolor=color.white, size=size.small)
+plotshape(top != "" and barstate.isconfirmed, "Üst seviye", shape.diamond, location.belowbar, color.yellow, size=size.tiny)
+plot(top != "" ? 3 : strong != "" ? 2 : raw != "" ? 1 : 0, "Olay seviyesi", display=display.data_window)
+plot(bullOk ? 1 : 0, "Kurulum aktif", display=display.data_window)
+plot(inPos ? entry : na, "Giriş", display=display.data_window)
+
+var table tb = table.new(position.top_right, 4, 6, bgcolor=color.new(color.black, 20), border_width=1, border_color=color.gray)
+if barstate.islast
+    table.cell(tb, 0, 0, "Zaman", text_color=color.silver, text_size=size.small)
+    table.cell(tb, 1, 0, "OBV", text_color=color.silver, text_size=size.small)
+    table.cell(tb, 2, 0, "Uyumsuzluk", text_color=color.silver, text_size=size.small)
+    table.cell(tb, 3, 0, "Sıkışma", text_color=color.silver, text_size=size.small)
+    for i = 0 to 4
+        int m = nz(masks.get(i))
+        bool used = on.get(i) and secs.get(i) >= chartSec
+        string o = not used ? "-" : f_has(m, 1) ? "BİRİKİM" : f_has(m, 2) ? "tutunuyor" : "-"
+        string d = ""
+        d += f_has(m, 4) or f_has(m, 8) or f_has(m, 16) ? "OBV " : ""
+        d += f_has(m, 32) or f_has(m, 64) ? "TSI " : ""
+        d += f_has(m, 128) or f_has(m, 256) ? "MFI " : ""
+        d += f_has(m, 4096) or f_has(m, 8192) or f_has(m, 16384) ? "(ayı)" : ""
+        string s = f_has(m, 1024) ? "KIRILDI ▲" : f_has(m, 2048) ? "KIRILDI ▼" : f_has(m, 512) ? "var" : "-"
+        table.cell(tb, 0, i + 1, names.get(i), text_color=color.white, text_size=size.small)
+        table.cell(tb, 1, i + 1, o, text_color=o == "BİRİKİM" ? color.lime : color.white, text_size=size.small)
+        table.cell(tb, 2, i + 1, used and d != "" ? d : "-", text_color=color.white, text_size=size.small)
+        table.cell(tb, 3, i + 1, used ? s : "-", text_color=color.yellow, text_size=size.small)
