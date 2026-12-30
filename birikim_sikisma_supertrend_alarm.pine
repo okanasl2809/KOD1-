@@ -52,6 +52,9 @@ lateBars = input.int(3, "Supertrend AL'dan sonra geç onaylanan şart için mum 
 exitAlerts = input.bool(true, "Verilen AL için stop / hedef / çıkış alarmı", group=gA)
 sellAlerts = input.bool(true, "Supertrend SAT + olumsuz durum alarmı", group=gA)
 btcFilter = input.bool(false, "AL yalnızca BTC günlük EMA50 üstündeyken", group=gA)
+st4h = input.bool(true, "1S alarmında 4 saatlik Supertrend AL da bildir", group=gA)
+stD = input.bool(true, "1S alarmında günlük Supertrend AL da bildir", group=gA)
+stW = input.bool(true, "1S alarmında haftalık Supertrend AL da bildir", group=gA)
 
 // ───────────── Yardımcılar ─────────────
 // Uyumsuzluk: fiyat dipleri/tepeleri ile osilatörün karşılaştırılması
@@ -139,6 +142,44 @@ f_ma(int off) =>
     int t6 = ta.valuewhen(x610, time, 0)
     [t2[off], t6[off], na(b[off])]
 
+// Aday seviye: giriş altındaki en yakın ama yeterince uzak yapı
+f_pick(float best, float lvl, float entry, float a) =>
+    float s = lvl - bufAtr * a
+    float dist = entry - s
+    bool ok = not na(s) and dist >= minAtr * a and dist <= maxAtr * a
+    ok and (na(best) or s > best) ? s : best
+
+// Üst zaman diliminin Supertrend AL'ı ve yapıya göre stopu (yalnızca kapanmış mum)
+f_st() =>
+    float a = ta.atr(14)
+    [s, d] = ta.supertrend(stMul, stLen)
+    bool up = d < 0 and d[1] > 0
+    float slp = ta.pivotlow(low, swL, swR)
+    float shp = ta.pivothigh(high, swL, swR)
+    var float lLow = na
+    var float lHigh = na
+    var float ob = na
+    var float red = na
+    if not na(slp)
+        lLow := slp
+    if not na(shp)
+        lHigh := shp
+    if close < open
+        red := low
+    bool brk = ta.crossover(close, lHigh)
+    if brk
+        ob := red
+    if close < ob
+        ob := na
+    float best = f_pick(na, lLow, close, a)
+    best := f_pick(best, ob, close, a)
+    best := f_pick(best, s, close, a)
+    if na(best)
+        best := close - (not na(lLow) and close - lLow < maxAtr * a ? minAtr : maxAtr) * a
+    int upT = ta.valuewhen(up, time, 0)
+    float trail = not na(slp) and close - (slp - bufAtr * a) >= minAtr * a ? slp - bufAtr * a : na
+    [upT[1], d[1], close[1], best[1], trail[1], time[1]]
+
 // ───────────── Veriler ─────────────
 int chartSec = timeframe.in_seconds()
 bool tfOk = chartSec == 3600 or chartSec == 14400 or chartSec == 86400 or chartSec == 604800
@@ -151,6 +192,10 @@ bool tfOk = chartSec == 3600 or chartSec == 14400 or chartSec == 86400 or chartS
 // Haftalık grafikte o haftanın kapanmış günleri de görülsün diye gecikmesiz alınır (yalnızca mum kapanınca kullanılır)
 [t200x, t610x, no610] = request.security(syminfo.tickerid, "D", f_ma(chartSec > 86400 ? 0 : 1), lookahead=chartSec > 86400 ? barmerge.lookahead_off : barmerge.lookahead_on)
 bool btcUp = request.security("BINANCE:BTCUSDT.P", "D", close[1] > ta.ema(close, 50)[1], lookahead=barmerge.lookahead_on)
+
+[u4, r4, c4, s4, t4, b4] = request.security(syminfo.tickerid, "240", f_st(), lookahead=barmerge.lookahead_on)
+[uD, rD, cD, sD, tD, bD] = request.security(syminfo.tickerid, "D", f_st(), lookahead=barmerge.lookahead_on)
+[uW, rW, cW, sW, tW, bW] = request.security(syminfo.tickerid, "W", f_st(), lookahead=barmerge.lookahead_on)
 
 // Grafik zaman diliminden küçük olanlar kullanılmaz; aynı olan yerel hesaplanır
 string[] names = array.from("1S", "4S", "Günlük", "Haftalık", "Aylık")
@@ -274,13 +319,6 @@ int flipBar = na(sinceFlip) ? na : bar_index - sinceFlip
 var int usedFlip = -1
 bool newAL = false
 
-// Aday seviye: giriş altındaki en yakın ama yeterince uzak yapı
-f_pick(float best, float lvl, float entry, float a) =>
-    float s = lvl - bufAtr * a
-    float dist = entry - s
-    bool ok = not na(s) and dist >= minAtr * a and dist <= maxAtr * a
-    ok and (na(best) or s > best) ? s : best
-
 var bool inPos = false
 var float entry = na
 var float stop = na
@@ -331,14 +369,100 @@ if barstate.isconfirmed and tfOk
     else if not inPos and stSell and bearOk and sellAlerts and (trade == "" or not exitAlerts)
         sellMsg := "⛔ SUPERTREND SAT + olumsuz durum (ayı uyumsuzluğu/aşağı kırılım): " + bearWhy
 
+// ───────────── 1 saatlik alarmda 4S / Günlük / Haftalık Supertrend ─────────────
+var int[] hBar = array.new_int(3, 0)
+var int[] hUp = array.new_int(3, 0)
+var int[] hAt = array.new_int(3, -100000)
+var int[] hUsed = array.new_int(3, 0)
+var float[] hDir = array.new_float(3, 0)
+var bool[] hPos = array.new_bool(3, false)
+var bool[] hHit = array.new_bool(3, false)
+var float[] hEntry = array.new_float(3, na)
+var float[] hStop = array.new_float(3, na)
+var float[] hTp = array.new_float(3, na)
+string htfMsg = ""
+int htfBuys = 0
+
+if barstate.isconfirmed and chartSec == 3600
+    bool[] hOn = array.from(st4h, stD, stW)
+    string[] hName = array.from("4S", "Günlük", "Haftalık")
+    int[] hWin = array.from(48, 120, 336)
+    int[] ups = array.from(u4, uD, uW)
+    float[] dirs = array.from(r4, rD, rW)
+    float[] cls = array.from(c4, cD, cW)
+    float[] stops = array.from(s4, sD, sW)
+    float[] trails = array.from(t4, tD, tW)
+    int[] bars = array.from(b4, bD, bW)
+    for j = 0 to 2
+        if hOn.get(j)
+            string tag = "\n[" + hName.get(j) + "] "
+            float c = cls.get(j)
+            bool newBar = nz(bars.get(j)) != hBar.get(j)
+            bool flipDn = newBar and dirs.get(j) > 0 and hDir.get(j) < 0
+            if newBar
+                hBar.set(j, nz(bars.get(j)))
+                hDir.set(j, nz(dirs.get(j)))
+            if nz(ups.get(j)) != hUp.get(j)
+                hUp.set(j, nz(ups.get(j)))
+                hAt.set(j, ups.get(j) == bars.get(j) ? bar_index : -100000)
+            // Açık sinyalin takibi: yalnızca o zaman diliminin mumu kapanınca
+            if newBar and hPos.get(j)
+                if c < hStop.get(j)
+                    htfMsg += tag + "🛑 STOP: kapanış " + str.tostring(c, format.mintick) + " < " + str.tostring(hStop.get(j), format.mintick) + " | sonuç %" + str.tostring((c / hEntry.get(j) - 1) * 100, "#.##")
+                    hPos.set(j, false)
+                else if dirs.get(j) > 0
+                    htfMsg += tag + "🔻 SUPERTREND SAT, çıkış " + str.tostring(c, format.mintick) + " | sonuç %" + str.tostring((c / hEntry.get(j) - 1) * 100, "#.##")
+                    hPos.set(j, false)
+                else
+                    if not hHit.get(j) and c >= hTp.get(j)
+                        hHit.set(j, true)
+                        hStop.set(j, math.max(hStop.get(j), hEntry.get(j)))
+                        htfMsg += tag + "🎯 2R hedef: stop girişe çekildi (" + str.tostring(hEntry.get(j), format.mintick) + ")"
+                    if not na(trails.get(j)) and trails.get(j) > hStop.get(j)
+                        hStop.set(j, trails.get(j))
+                        htfMsg += tag + "⬆️ Stop yükseldi: " + str.tostring(trails.get(j), format.mintick)
+            // Bu zaman dilimi ve üstündeki şartlar
+            string hWhy = ""
+            string hBear = ""
+            bool[] hk = array.new_bool(4, false)
+            for i = j + 1 to 4
+                string part = ""
+                for k = 0 to 3
+                    if bar_index - seen.get(i * 4 + k) <= hWin.get(j)
+                        part += (part == "" ? "" : ", ") + condName.get(k)
+                        hk.set(k, true)
+                if part != ""
+                    hWhy += "\n• " + names.get(i) + ": " + part
+                if bar_index - bearSeen.get(i) <= hWin.get(j)
+                    hBear += (hBear == "" ? "" : ", ") + names.get(i)
+            bool h3 = bar_index - seen3 <= hWin.get(j)
+            if h3
+                hWhy += "\n• " + text3
+            int n = (hk.get(0) ? 1 : 0) + (hk.get(1) ? 1 : 0) + (hk.get(2) ? 1 : 0) + (hk.get(3) ? 1 : 0) + (h3 ? 1 : 0)
+            // Supertrend AL + şart
+            if not hPos.get(j) and dirs.get(j) < 0 and bar_index - hAt.get(j) <= lateBars and hUp.get(j) != hUsed.get(j) and n >= minKinds and (not btcFilter or btcUp)
+                float sl = stops.get(j)
+                hUsed.set(j, hUp.get(j))
+                hPos.set(j, true)
+                hHit.set(j, false)
+                hEntry.set(j, close)
+                hStop.set(j, sl)
+                hTp.set(j, close + 2 * (close - sl))
+                htfBuys += 1
+                htfMsg += tag + (h3 or hk.get(1) or n >= 3 ? "⭐⭐⭐ ÜST SEVİYE " : "") + "✅ SUPERTREND AL (" + str.tostring(n) + " şart)" + hWhy + "\nGiriş " + str.tostring(close, format.mintick) + " | STOP " + str.tostring(sl, format.mintick) + " (-%" + str.tostring((1 - sl / close) * 100, "#.##") + ")\n2R hedef " + str.tostring(hTp.get(j), format.mintick) + " | BTC " + (btcUp ? "EMA50 üstü" : "EMA50 ALTI (riskli)")
+            else if flipDn and not hPos.get(j) and hBear != "" and sellAlerts
+                htfMsg += tag + "⛔ SUPERTREND SAT + olumsuz durum: " + hBear
+
 // ───────────── Alarm ─────────────
 if barstate.isconfirmed and tfOk
-    string msg = buyMsg
-    msg += exitAlerts and trade != "" ? trade : ""
-    msg += sellMsg
+    string tfName = chartSec == 3600 ? "1S" : chartSec == 14400 ? "4S" : chartSec == 86400 ? "Günlük" : "Haftalık"
+    string own = buyMsg
+    own += exitAlerts and trade != "" ? trade : ""
+    own += sellMsg
+    string msg = own != "" ? "\n[" + tfName + "] " + own : ""
+    msg += htfMsg
     if msg != ""
-        string tfName = chartSec == 3600 ? "1S" : chartSec == 14400 ? "4S" : chartSec == 86400 ? "Günlük" : "Haftalık"
-        alert(syminfo.ticker + " [" + tfName + "] fiyat " + str.tostring(close, format.mintick) + "\n" + msg, alert.freq_once_per_bar_close)
+        alert(syminfo.ticker + " fiyat " + str.tostring(close, format.mintick) + msg, alert.freq_once_per_bar_close)
 
 // ───────────── Görsel ─────────────
 plot(st, "Supertrend", color=dir < 0 ? color.teal : color.red, linewidth=2)
@@ -347,6 +471,7 @@ plot(inPos ? tp1 : na, "2R hedef", color=color.new(color.green, 40), style=plot.
 plotshape(newAL, "AL", shape.labelup, location.belowbar, color.green, text="AL", textcolor=color.white, size=size.small)
 plotshape(newAL and isTop, "Üst seviye", shape.diamond, location.belowbar, color.yellow, size=size.tiny)
 plot(newAL ? 1 : 0, "AL alarmı", display=display.data_window)
+plot(htfBuys, "4S/G/H AL alarmı", display=display.data_window)
 plot(sellMsg != "" ? 1 : 0, "SAT alarmı", display=display.data_window)
 plot(kindCount, "Aktif şart sayısı", display=display.data_window)
 plot(inPos ? entry : na, "Giriş", display=display.data_window)
