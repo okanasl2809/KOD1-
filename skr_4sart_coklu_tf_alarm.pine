@@ -1,0 +1,106 @@
+//@version=6
+// 4 şart (Ichimoku + Ortalamalar + OBV + Sıkışma), 4 zaman dilimi (1s, 4s, G, H).
+// 1 saatlik (veya daha küçük) grafiğe ekle, alarmda "Herhangi bir alert() çağrısı" seç.
+indicator("SKR 4 Şart - Çoklu Zaman Alarmı", shorttitle="SKR-4", overlay=true)
+
+ozelAd   = input.string("SKR TAM ONAY", "Özel alarm adı")
+bilgiEsik= input.int(3, "Kaç şart olunca bilgi versin", minval=1, maxval=4, tooltip="4 = bilgi alarmı kapalı, yalnızca tam onay")
+satAcik  = input.bool(true, "SAT yönünü de bildir")
+maKisa   = input.int(50,  "Kısa ortalama", minval=1, group="Ortalamalar")
+maUzun   = input.int(200, "Uzun ortalama", minval=1, group="Ortalamalar")
+obvLen   = input.int(21,  "OBV ortalaması", minval=1, group="OBV")
+sqLen    = input.int(20,  "Uzunluk", minval=2, group="Sıkışma")
+bbMult   = input.float(2.0, "Bollinger çarpanı", step=0.1, group="Sıkışma")
+kcMult   = input.float(1.5, "Keltner çarpanı", step=0.1, group="Sıkışma")
+sqGeri   = input.int(5, "Sıkışma son kaç mum içinde sayılsın", minval=1, group="Sıkışma")
+
+mid(n) => math.avg(ta.lowest(n), ta.highest(n))
+
+// Her zaman diliminde: AL tarafı 4 şart, SAT tarafı 4 şart
+f_sart(int k) =>
+    tk  = mid(9)
+    kj  = mid(26)
+    sa  = math.avg(tk, kj)
+    sb  = mid(52)
+    ust = math.max(sa[25], sb[25])
+    alt = math.min(sa[25], sb[25])
+    m1  = ta.sma(close, maKisa)
+    m2  = ta.sma(close, maUzun)
+    o   = ta.obv
+    oa  = ta.ema(o, obvLen)
+    dev = bbMult * ta.stdev(close, sqLen)
+    rng = kcMult * ta.sma(ta.tr(true), sqLen)
+    sq  = math.sum(dev < rng ? 1 : 0, sqGeri) > 0
+    ichL = close > ust and tk > kj
+    ichS = close < alt and tk < kj
+    maL  = close > m1 and close > m2
+    maS  = close < m1 and close < m2
+    obvL = o > oa
+    obvS = o < oa
+    [ichL[k], maL[k], obvL[k], sq[k], ichS[k], maS[k], obvS[k], close[k]]
+
+// Üst zaman diliminde yalnızca KAPANMIŞ mum kullanılır ([1] + lookahead_on: geleceği görmez, yeniden boyamaz)
+f_tf(string tf) =>
+    int k = timeframe.in_seconds(tf) > timeframe.in_seconds() ? 1 : 0
+    request.security(syminfo.tickerid, tf, f_sart(k), lookahead=barmerge.lookahead_on)
+
+[a1, a2, a3, a4, a5, a6, a7, a8] = f_tf("60")
+[b1, b2, b3, b4, b5, b6, b7, b8] = f_tf("240")
+[c1, c2, c3, c4, c5, c6, c7, c8] = f_tf("D")
+[d1, d2, d3, d4, d5, d6, d7, d8] = f_tf("W")
+
+if barstate.islast and timeframe.in_seconds() > 3600
+    runtime.error("Bu gösterge 1 saatlik veya daha küçük grafikte çalışır.")
+
+var table tb = table.new(position.top_right, 6, 5, border_width=1)
+isaret(bool al, bool sat) => al ? "▲" : satAcik and sat ? "▼" : "—"
+renk(bool al, bool sat)   => al ? color.green : satAcik and sat ? color.red : color.gray
+
+hucre(int col, int row, string txt, color bg) =>
+    table.cell(tb, col, row, txt, text_color=color.white, bgcolor=bg, text_size=size.small)
+
+// Bir zaman diliminin satırını yazar ve alarmlarını verir
+f_satir(int row, string ad, bool i, bool m, bool o, bool s, bool iS, bool mS, bool oS, float fiyat) =>
+    int nL = (i ? 1 : 0) + (m ? 1 : 0) + (o ? 1 : 0) + (s ? 1 : 0)
+    int nS = satAcik ? (iS ? 1 : 0) + (mS ? 1 : 0) + (oS ? 1 : 0) + (s ? 1 : 0) : 0
+    // varip değil var: yalnızca mum kapanışında güncellenir
+    var int oncekiL = na
+    var int oncekiS = na
+    if barstate.isconfirmed
+        fy = str.tostring(fiyat, format.mintick)
+        dl = "Ichimoku " + (i ? "✓" : "✗") + " | Ortalama " + (m ? "✓" : "✗") + " | OBV " + (o ? "✓" : "✗") + " | Sıkışma " + (s ? "✓" : "✗")
+        ds = "Ichimoku " + (iS ? "✓" : "✗") + " | Ortalama " + (mS ? "✓" : "✗") + " | OBV " + (oS ? "✓" : "✗") + " | Sıkışma " + (s ? "✓" : "✗")
+        if nL == 4 and oncekiL < 4
+            alert("🚨 " + ozelAd + " AL 🚨 " + syminfo.ticker + " " + ad + " — 4/4 şart, fiyat " + fy, alert.freq_all)
+        else if nL >= bilgiEsik and nL < 4 and oncekiL < bilgiEsik
+            alert("Bilgi AL " + syminfo.ticker + " " + ad + " " + str.tostring(nL) + "/4 — " + dl + " — fiyat " + fy, alert.freq_all)
+        if nS == 4 and oncekiS < 4
+            alert("🚨 " + ozelAd + " SAT 🚨 " + syminfo.ticker + " " + ad + " — 4/4 şart, fiyat " + fy, alert.freq_all)
+        else if nS >= bilgiEsik and nS < 4 and oncekiS < bilgiEsik
+            alert("Bilgi SAT " + syminfo.ticker + " " + ad + " " + str.tostring(nS) + "/4 — " + ds + " — fiyat " + fy, alert.freq_all)
+        oncekiL := nL
+        oncekiS := nS
+    if barstate.islast
+        hucre(0, row, ad, color.black)
+        hucre(1, row, isaret(i, iS), renk(i, iS))
+        hucre(2, row, isaret(m, mS), renk(m, mS))
+        hucre(3, row, isaret(o, oS), renk(o, oS))
+        hucre(4, row, s ? "VAR" : "—", s ? color.orange : color.gray)
+        hucre(5, row, nL == 4 ? ozelAd + " AL" : nS == 4 ? ozelAd + " SAT" : "AL " + str.tostring(nL) + "/4" + (satAcik ? "  SAT " + str.tostring(nS) + "/4" : ""), nL == 4 ? color.green : nS == 4 ? color.red : color.gray)
+    [nL == 4, nS == 4]
+
+[l1, s1] = f_satir(1, "1 SAAT",   a1, a2, a3, a4, a5, a6, a7, a8)
+[l2, s2] = f_satir(2, "4 SAAT",   b1, b2, b3, b4, b5, b6, b7, b8)
+[l3, s3] = f_satir(3, "GÜNLÜK",   c1, c2, c3, c4, c5, c6, c7, c8)
+[l4, s4] = f_satir(4, "HAFTALIK", d1, d2, d3, d4, d5, d6, d7, d8)
+
+if barstate.islast
+    hucre(0, 0, syminfo.ticker, color.black)
+    hucre(1, 0, "Ichimoku", color.black)
+    hucre(2, 0, "Ortalama", color.black)
+    hucre(3, 0, "OBV", color.black)
+    hucre(4, 0, "Sıkışma", color.black)
+    hucre(5, 0, "Durum", color.black)
+
+alertcondition(l1 or l2 or l3 or l4, "Tam onay AL",  "{{ticker}}: 4/4 şart AL")
+alertcondition(s1 or s2 or s3 or s4, "Tam onay SAT", "{{ticker}}: 4/4 şart SAT")
