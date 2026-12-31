@@ -7,6 +7,7 @@
 | `tsi_choch_strategy.pine` | Strateji | Sadece TSI + CHoCH'tan oluşan önceki basit strateji. |
 | `tsi_choch.pine` | Gösterge | Orijinal TSI oversold → CHoCH göstergesi. |
 | `obv_trend_uyumsuzluk_sikisma.pine` | Gösterge (v4) | OBV trend çizgisi, kırılım, uyumsuzluk ve sıkışma alarmları. |
+| `trend_donus_kombo_v3.pine` | Gösterge (v5) | Donchian trend + ortalamaya dönüş; alarm mesajında pozisyon yüzdesi ve stop. |
 | `skr_4sart_coklu_tf_alarm.pine` | Gösterge | Ichimoku + ortalamalar + OBV + sıkışma şartlarını 1s, 4s, günlük ve haftalıkta izler; 4/4 olunca özel isimli alarm verir. |
 | `ichimoku_sinyal.pine` | Gösterge | Ichimoku bulut kırılımı / tam onay AL-SAT işaretleri. |
 | `ichimoku_tk_guclu_alarm.pine` | Gösterge | Tenkan güçlü AL-SAT ve hacimli 200 günlük ortalama kırılımı. |

@@ -1,0 +1,120 @@
+//@version=5
+// Trend + Donus KOMBO v3 - INDIKATOR (gunluk grafik)
+// v2'ye gore: alarm mesajinda pozisyon % ve stop, gun ici stop uyarisi,
+// sembol basina toplam agirlik siniri, ayarlanabilir Donchian cikis kanali.
+indicator("Trend+Donus Kombo v3 Sinyal", overlay=true, max_labels_count=500)
+
+grpR = "Risk yonetimi"
+riskPct = input.float(1.5, "Islem basina risk (% sermaye)", step=0.25, group=grpR)
+maxW    = input.float(20.0, "Motor basina en fazla (% sermaye)", step=5, group=grpR)
+maxSym  = input.float(40.0, "Sembol basina TOPLAM en fazla (% sermaye)", step=5, group=grpR)
+
+grpT = "Motor 1: Trend (Donchian)"
+useTrend = input.bool(true, "Trend motoru", group=grpT)
+dLen     = input.int(20, "Giris kanali (bar)", group=grpT)
+xLen     = input.int(20, "Cikis kanali (bar)", group=grpT, tooltip="10 yapilirsa cikis hizlanir")
+tAtrMult = input.float(3.0, "Trend stop = ATR(20) x", step=0.5, group=grpT)
+
+grpM = "Motor 2: Ortalamaya Donus"
+useMR    = input.bool(true, "Donus motoru", group=grpM)
+bbLen    = input.int(20, "Bollinger periyodu", group=grpM)
+bbMult   = input.float(1.5, "Bollinger sapma", step=0.25, group=grpM)
+trendLen = input.int(200, "Trend filtresi SMA", group=grpM)
+mAtrMult = input.float(2.0, "Donus stop = ATR(14) x", step=0.5, group=grpM)
+mMaxBars = input.int(10, "Donus en fazla bar tut", group=grpM)
+
+upper   = ta.highest(high, dLen)[1]
+lower   = ta.lowest(low, xLen)[1]
+atr20   = ta.atr(20)
+atr14   = ta.atr(14)
+basis   = ta.sma(close, bbLen)
+lowerBB = basis - bbMult * ta.stdev(close, bbLen)
+sma200  = ta.sma(close, trendLen)
+
+sizePct(dist) => math.min(riskPct / (dist / close * 100) * 100, maxW)
+
+var bool  inT = false
+var float tStop = na
+var float tW = 0.0
+bool tBuy = false
+bool tSell = false
+bool tStopHit = false
+var bool  inM = false
+var float mStop = na
+var float mW = 0.0
+var int   mBars = 0
+bool mBuy = false
+bool mSell = false
+bool mStopHit = false
+bool mTime = false
+
+// Gun ici stop uyarisi: mum kapanisini beklemez
+if inT and low <= tStop
+    alert("TREND STOP DEGDI " + syminfo.ticker + " stop " + str.tostring(tStop, format.mintick), alert.freq_once_per_bar)
+if inM and low <= mStop
+    alert("DONUS STOP DEGDI " + syminfo.ticker + " stop " + str.tostring(mStop, format.mintick), alert.freq_once_per_bar)
+
+if barstate.isconfirmed
+    // trend
+    if inT
+        if low <= tStop
+            inT := false
+            tStopHit := true
+        else if close < lower
+            inT := false
+            tSell := true
+    else if useTrend and close > upper and bar_index > trendLen
+        w = math.min(sizePct(tAtrMult * atr20), maxSym - (inM ? mW : 0.0))
+        if w > 0
+            inT := true
+            tW := w
+            tStop := close - tAtrMult * atr20
+            tBuy := true
+    // donus
+    if inM
+        mBars += 1
+        if low <= mStop
+            inM := false
+            mStopHit := true
+        else if close > basis
+            inM := false
+            mSell := true
+        else if mBars >= mMaxBars
+            inM := false
+            mTime := true
+    else if useMR and close > sma200 and close < lowerBB
+        w = math.min(sizePct(mAtrMult * atr14), maxSym - (inT ? tW : 0.0))
+        if w > 0
+            inM := true
+            mW := w
+            mBars := 0
+            mStop := close - mAtrMult * atr14
+            mBuy := true
+
+if tBuy
+    txt = "TREND AL\nPozisyon: %" + str.tostring(tW, "#.#") + "\nStop: " + str.tostring(tStop, format.mintick)
+    label.new(bar_index, low, txt, style=label.style_label_up, color=color.green, textcolor=color.white, size=size.small)
+    alert(syminfo.ticker + " " + txt, alert.freq_once_per_bar_close)
+if mBuy
+    txt = "DONUS AL\nPozisyon: %" + str.tostring(mW, "#.#") + "\nStop: " + str.tostring(mStop, format.mintick)
+    label.new(bar_index, low, txt, style=label.style_label_up, color=color.lime, textcolor=color.black, size=size.small)
+    alert(syminfo.ticker + " " + txt, alert.freq_once_per_bar_close)
+if tSell or tStopHit
+    alert(syminfo.ticker + (tSell ? " TREND SAT " : " TREND STOP ile kapandi ") + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+if mSell or mStopHit or mTime
+    alert(syminfo.ticker + (mSell ? " DONUS SAT " : mStopHit ? " DONUS STOP ile kapandi " : " DONUS SURE DOLDU ") + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+plotshape(tSell,    "Trend SAT",   shape.labeldown, location.abovebar, color.orange, text="TREND SAT", textcolor=color.white, size=size.small)
+plotshape(tStopHit, "Trend STOP",  shape.xcross,    location.belowbar, color.red,    text="T-STOP",    textcolor=color.red,   size=size.small)
+plotshape(mSell,    "Donus SAT",   shape.triangledown, location.abovebar, color.purple, text="DONUS SAT", textcolor=color.purple, size=size.tiny)
+plotshape(mStopHit, "Donus STOP",  shape.xcross,    location.belowbar, color.fuchsia, text="D-STOP",   textcolor=color.fuchsia, size=size.tiny)
+plotshape(mTime,    "Donus SURE",  shape.circle,    location.abovebar, color.gray,   text="SURE DOLDU", textcolor=color.gray, size=size.tiny)
+
+plot(upper, "Donchian ust", color=color.new(color.teal, 40))
+plot(lower, "Donchian alt", color=color.new(color.orange, 40))
+plot(basis, "BB orta", color=color.new(color.gray, 30))
+plot(lowerBB, "BB alt", color=color.new(color.purple, 40))
+plot(sma200, "SMA200", color=color.blue, linewidth=2)
+plot(inT ? tStop : na, "Trend stop", color=color.red, style=plot.style_linebr)
+plot(inM ? mStop : na, "Donus stop", color=color.fuchsia, style=plot.style_linebr)
+bgcolor(inT ? color.new(color.green, 92) : na, title="Trend pozisyonu acik")
