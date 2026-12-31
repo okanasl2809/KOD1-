@@ -1,0 +1,47 @@
+//@version=6
+// Tenkan/Kijun güçlü AL-SAT ve hacimli 200 günlük ortalama kırılımı. Günlük grafik için.
+indicator("Ichimoku Güçlü Sinyal + 200G", shorttitle="ICH-G200", overlay=true)
+
+hacimKat = input.float(1.5, "Hacim katsayısı (20 gün ort.)", minval=1.0, step=0.1)
+
+mid(n) => math.avg(ta.lowest(n), ta.highest(n))
+tk = mid(9)
+kj = mid(26)
+sa = math.avg(tk, kj)
+sb = mid(52)
+ust = math.max(sa[25], sb[25])
+alt = math.min(sa[25], sb[25])
+
+ma200  = ta.sma(close, 200)
+hacimli = volume > hacimKat * ta.sma(volume, 20)[1]
+
+yukariKesim = ta.crossover(tk, kj)
+asagiKesim  = ta.crossunder(tk, kj)
+maKesim     = ta.crossover(close, ma200)
+
+gucluAl  = barstate.isconfirmed and yukariKesim and close > ust
+gucluSat = barstate.isconfirmed and asagiKesim and close < alt
+kirilim  = barstate.isconfirmed and maKesim and hacimli
+
+plot(tk, "Tenkan", color.blue, 2)
+plot(kj, "Kijun", color.red, 2)
+plot(ma200, "200 Ortalama", color.orange, 2)
+a = plot(sa, "Senkou A", color.green, offset=25)
+b = plot(sb, "Senkou B", color.purple, offset=25)
+fill(a, b, color=color.new(sa > sb ? color.green : color.red, 80))
+
+plotshape(gucluAl,  "Güçlü AL",  shape.labelup,   location.belowbar, color.green,  text="G.AL",  textcolor=color.white)
+plotshape(gucluSat, "Güçlü SAT", shape.labeldown, location.abovebar, color.red,    text="G.SAT", textcolor=color.white)
+plotshape(kirilim,  "200 Kırılım", shape.diamond, location.belowbar, color.orange, text="200+H")
+
+// "Herhangi bir alert() çağrısı" alarmı hepsini tek seferde bildirir
+if gucluAl
+    alert(syminfo.ticker + ": Tenkan GÜÇLÜ AL, kapanış " + str.tostring(close, format.mintick) + (close > ma200 ? " (200 ort. üstünde)" : " (200 ort. altında)") + (hacimli ? ", hacimli" : ", hacim zayıf"), alert.freq_once_per_bar_close)
+if gucluSat
+    alert(syminfo.ticker + ": Tenkan GÜÇLÜ SAT, kapanış " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+if kirilim
+    alert(syminfo.ticker + ": 200 ortalama HACİMLİ yukarı kırıldı, kapanış " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+alertcondition(gucluAl,  "Güçlü AL",  "{{ticker}}: Tenkan güçlü AL")
+alertcondition(gucluSat, "Güçlü SAT", "{{ticker}}: Tenkan güçlü SAT")
+alertcondition(kirilim,  "Hacimli 200 kırılımı", "{{ticker}}: 200 ortalama hacimli kırıldı")
