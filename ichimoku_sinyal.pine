@@ -1,0 +1,49 @@
+//@version=6
+// Orijinal gösterge: KıvanÇ (@fr3762). Ichimoku: Goichi Hosoda.
+indicator("ICHIMOKU Sinyal", shorttitle="ICH-S", overlay=true)
+
+tkLen  = input.int(9,  "Tenkansen", minval=1)
+kjLen  = input.int(26, "Kijunsen", minval=1)
+sbLen  = input.int(52, "Senkou Span B", minval=1)
+disp   = input.int(26, "Kaydırma", minval=1)
+kural  = input.string("Bulut kırılımı", "Al-sat kuralı", options=["Bulut kırılımı", "Tam onay"])
+
+mid(n) => math.avg(ta.lowest(n), ta.highest(n))
+tk = mid(tkLen)
+kj = mid(kjLen)
+sa = math.avg(tk, kj)
+sb = mid(sbLen)
+
+off = disp - 1
+ust = math.max(sa[off], sb[off])   // bugünkü mumun altında/üstünde görünen bulut
+alt = math.min(sa[off], sb[off])
+
+kirilimAl  = ta.crossover(close, ust)
+kirilimSat = ta.crossunder(close, alt)
+tam        = close > ust and tk > kj and close > close[off] and sa > sb
+tamAl      = tam and not tam[1]
+tamSat     = close < kj
+
+al  = kural == "Bulut kırılımı" ? kirilimAl  : tamAl
+sat = kural == "Bulut kırılımı" ? kirilimSat : tamSat
+
+// Sinyaller yalnızca mum kapanınca kesinleşir; aynı yönde tekrar etmez
+var bool pozisyonda = false
+alSinyal  = barstate.isconfirmed and al and not pozisyonda
+satSinyal = barstate.isconfirmed and sat and pozisyonda
+if alSinyal
+    pozisyonda := true
+if satSinyal
+    pozisyonda := false
+
+plot(tk, "TenkanSen", color.blue, 2)
+plot(kj, "KijunSen", color.red, 2)
+plot(close, "ChikouSpan", #DDA0DD, 2, offset=-off)
+a = plot(sa, "SenkouSpanA", color.green, offset=off)
+b = plot(sb, "SenkouSpanB", color.purple, offset=off)
+fill(a, b, color=color.new(sa > sb ? color.green : color.red, 80))
+
+plotshape(alSinyal,  "AL",  shape.labelup,   location.belowbar, color.green, text="AL",  textcolor=color.white)
+plotshape(satSinyal, "SAT", shape.labeldown, location.abovebar, color.red,   text="SAT", textcolor=color.white)
+alertcondition(alSinyal,  "Ichimoku AL",  "{{ticker}} {{interval}}: AL")
+alertcondition(satSinyal, "Ichimoku SAT", "{{ticker}} {{interval}}: SAT")
