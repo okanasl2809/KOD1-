@@ -1,11 +1,14 @@
 //@version=6
 // 4 şart (Ichimoku + Ortalamalar + OBV + Sıkışma), 4 zaman dilimi (1s, 4s, G, H).
 // Her grafik zaman diliminde çalışır. Alarmda "Herhangi bir alert() çağrısı" seç.
-indicator("SKR 4 Şart v2 - Her Grafik", shorttitle="SKR-4 v2", overlay=true)
+indicator("SKR 4 Şart v3 - Sinyalli", shorttitle="SKR-4 v3", overlay=true, max_labels_count=500)
 
 ozelAd   = input.string("SKR TAM ONAY", "Özel alarm adı")
 bilgiEsik= input.int(3, "Kaç şart olunca bilgi versin", minval=1, maxval=4, tooltip="4 = bilgi alarmı kapalı, yalnızca tam onay")
 satAcik  = input.bool(true, "SAT yönünü de bildir")
+etiketBilgi = input.bool(true,  "Eşik sayıda şart olunca da mum altına yaz (ör. 3/4)", group="Grafik işaretleri")
+etiketUst   = input.bool(true,  "Üst zaman dilimi tam onayını da grafikte göster", group="Grafik işaretleri")
+tkAcik      = input.bool(true,  "Tenkan güçlü AL / SAT göster ve alarm ver", group="Grafik işaretleri")
 maKisa   = input.int(50,  "Kısa ortalama", minval=1, group="Ortalamalar")
 maUzun   = input.int(200, "Uzun ortalama", minval=1, group="Ortalamalar")
 obvLen   = input.int(21,  "OBV ortalaması", minval=1, group="OBV")
@@ -107,3 +110,79 @@ if barstate.islast
 
 alertcondition(l1 or l2 or l3 or l4, "Tam onay AL",  "{{ticker}}: 4/4 şart AL")
 alertcondition(s1 or s2 or s3 or s4, "Tam onay SAT", "{{ticker}}: 4/4 şart SAT")
+
+// ---------- Grafikteki mum işaretleri ----------
+// Açık olan grafiğin zaman diliminde, şartın gerçekleştiği mum KAPANINCA o mumun altına yazar.
+cTk  = mid(9)
+cKj  = mid(26)
+cSa  = math.avg(cTk, cKj)
+cSb  = mid(52)
+cUst = math.max(cSa[25], cSb[25])
+cAlt = math.min(cSa[25], cSb[25])
+cM1  = ta.sma(close, maKisa)
+cM2  = ta.sma(close, maUzun)
+cObv = ta.obv
+cOa  = ta.ema(cObv, obvLen)
+cSq  = math.sum(bbMult * ta.stdev(close, sqLen) < kcMult * ta.sma(ta.tr(true), sqLen) ? 1 : 0, sqGeri) > 0
+
+gIchL = close > cUst and cTk > cKj
+gIchS = close < cAlt and cTk < cKj
+gMaL  = close > cM1 and close > cM2
+gMaS  = close < cM1 and close < cM2
+gObvL = cObv > cOa
+gObvS = cObv < cOa
+
+gL = (gIchL ? 1 : 0) + (gMaL ? 1 : 0) + (gObvL ? 1 : 0) + (cSq ? 1 : 0)
+gS = satAcik ? (gIchS ? 1 : 0) + (gMaS ? 1 : 0) + (gObvS ? 1 : 0) + (cSq ? 1 : 0) : 0
+
+var int gOncekiL = 4
+var int gOncekiS = 4
+
+f_isim(bool i, bool m, bool o, bool sk) =>
+    "Ichimoku " + (i ? "✓" : "✗") + "\nOrtalama " + (m ? "✓" : "✗") + "\nOBV " + (o ? "✓" : "✗") + "\nSıkışma " + (sk ? "✓" : "✗")
+
+f_etiket(int x, float y, string txt, color bg, string ipucu) =>
+    label.new(x, y, txt, yloc=yloc.price, style=label.style_label_up, color=bg, textcolor=color.white, size=size.small, tooltip=ipucu)
+
+if barstate.isconfirmed
+    if gL == 4 and gOncekiL < 4
+        f_etiket(bar_index, low, ozelAd + "\nAL", color.green, f_isim(gIchL, gMaL, gObvL, cSq))
+    else if etiketBilgi and gL >= bilgiEsik and gL < 4 and gOncekiL < bilgiEsik
+        f_etiket(bar_index, low, "AL " + str.tostring(gL) + "/4", color.new(color.teal, 30), f_isim(gIchL, gMaL, gObvL, cSq))
+    if gS == 4 and gOncekiS < 4
+        f_etiket(bar_index, low, ozelAd + "\nSAT", color.red, f_isim(gIchS, gMaS, gObvS, cSq))
+    else if etiketBilgi and gS >= bilgiEsik and gS < 4 and gOncekiS < bilgiEsik
+        f_etiket(bar_index, low, "SAT " + str.tostring(gS) + "/4", color.new(color.maroon, 30), f_isim(gIchS, gMaS, gObvS, cSq))
+    gOncekiL := gL
+    gOncekiS := gS
+
+// Üst zaman dilimi tam onayı: tamamlanan üst mumun son grafik mumunun altına yazılır
+f_ustEtiket(bool al, bool sat, string tf, string ad) =>
+    if etiketUst and timeframe.in_seconds(tf) > timeframe.in_seconds()
+        if al
+            f_etiket(bar_index - 1, low[1], ad + "\n" + ozelAd + " AL", color.blue, ad + " 4/4 AL")
+        if sat
+            f_etiket(bar_index - 1, low[1], ad + "\n" + ozelAd + " SAT", color.purple, ad + " 4/4 SAT")
+
+f_ustEtiket(l1, s1, "60", "1 SAAT")
+f_ustEtiket(l2, s2, "240", "4 SAAT")
+f_ustEtiket(l3, s3, "D", "GÜNLÜK")
+f_ustEtiket(l4, s4, "W", "HAFTALIK")
+
+// ---------- Tenkan güçlü AL / SAT (açık grafiğin zaman dilimi) ----------
+// Güçlü AL: Tenkan Kijun'u bulutun ÜSTÜNDE yukarı keser. Güçlü SAT: bulutun ALTINDA aşağı keser.
+yukariKesim = ta.crossover(cTk, cKj)
+asagiKesim  = ta.crossunder(cTk, cKj)
+gucluAl  = tkAcik and barstate.isconfirmed and yukariKesim and close > cUst
+gucluSat = tkAcik and barstate.isconfirmed and asagiKesim and close < cAlt
+
+plotshape(gucluAl,  "Tenkan güçlü AL",  shape.triangleup,   location.belowbar, color.lime, text="TK GÜÇLÜ AL",  textcolor=color.lime, size=size.small)
+plotshape(gucluSat, "Tenkan güçlü SAT", shape.triangledown, location.abovebar, color.red,  text="TK GÜÇLÜ SAT", textcolor=color.red,  size=size.small)
+
+if gucluAl
+    alert("▲ TENKAN GÜÇLÜ AL " + syminfo.ticker + " (" + timeframe.period + ") — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+if gucluSat
+    alert("▼ TENKAN GÜÇLÜ SAT " + syminfo.ticker + " (" + timeframe.period + ") — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+alertcondition(gucluAl,  "Tenkan güçlü AL",  "{{ticker}}: Tenkan güçlü AL")
+alertcondition(gucluSat, "Tenkan güçlü SAT", "{{ticker}}: Tenkan güçlü SAT")
