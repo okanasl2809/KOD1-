@@ -74,6 +74,10 @@ maxHold   = input.int(60, "Maks. pozisyon süresi (bar)", minval=5, group=grpR)
 costPct   = input.float(0.1, "İşlem maliyeti (% / yön; giriş ve çıkışta ayrı uygulanır)", minval=0, step=0.01, group=grpR)
 allowShort = input.bool(false, "Backtest: SAT sinyalinde short da aç (kapalıysa SAT sadece long'u kapatır)", group=grpR, tooltip="Bu ayar sadece simülasyonu etkiler, grafikteki AL/SAT sinyallerini değiştirmez.")
 
+trailTightR = input.float(3.0, "Kâr bu R'yi geçince takip sıkışsın (0 = kapalı)", minval=0, step=0.5, group=grpR, tooltip="Büyük kârda stop mesafesi %30 daralır, kârın daha çoğu korunur.")
+accSize   = input.float(10000.0, "Hesap büyüklüğü (pozisyon büyüklüğü önerisi için)", minval=1, group=grpR)
+riskPct   = input.float(1.0, "İşlem başına risk (%)", minval=0.1, maxval=10, step=0.1, group=grpR)
+
 grpG = "Görünüm / alarm"
 density     = input.string("Normal", "Sinyal yoğunluğu", options=["Sade", "Normal", "Tümü"], group=grpG)
 onlyClosed  = input.bool(true, "Sinyalleri sadece kapanmış mumda ver", group=grpG, tooltip="Kapalıysa sinyaller mum içinde belirip kaybolabilir (repaint); simülasyon ve alarm yine sadece kapanmış mumda çalışır.")
@@ -363,6 +367,9 @@ f_trigName(int id) =>
 f_grade(int s) =>
     s >= 75 ? "ÇOK GÜÇLÜ" : s >= 60 ? "GÜÇLÜ" : s >= 45 ? "ORTA" : "ZAYIF"
 
+f_gi(int s) =>
+    s >= 75 ? 3 : s >= 60 ? 2 : s >= 45 ? 1 : 0
+
 ctxC     = math.max(-5, math.min(5, ctx))
 adxPts   = math.min(nz(adxV), 40.0) / 40.0 * 15.0
 volPts   = nz(volume) > nz(volAvg) ? 10.0 : 0.0
@@ -414,6 +421,10 @@ var float grossL = 0.0
 var array<int>   trN = array.new<int>(7, 0)
 var array<int>   trW = array.new<int>(7, 0)
 var array<float> trR = array.new<float>(7, 0.0)
+var int eGrd = 0
+var array<int>   gN = array.new<int>(4, 0)
+var array<int>   gW = array.new<int>(4, 0)
+var array<float> gR = array.new<float>(4, 0.0)
 
 bool  xTP = false
 bool  xSL = false
@@ -460,6 +471,10 @@ if barstate.isconfirmed
                 array.set(trR, eTrig, array.get(trR, eTrig) + rres)
                 if rres > 0
                     array.set(trW, eTrig, array.get(trW, eTrig) + 1)
+            array.set(gN, eGrd, array.get(gN, eGrd) + 1)
+            array.set(gR, eGrd, array.get(gR, eGrd) + rres)
+            if rres > 0
+                array.set(gW, eGrd, array.get(gW, eGrd) + 1)
             exitR    := rres
             exitSide := side
             xTr      := xSL and eStop != eStop0
@@ -470,11 +485,11 @@ if barstate.isconfirmed
             if side == 1
                 eExt := math.max(eExt, high)
                 if trailOn and eExt - eEntry >= trailAct * eRisk
-                    eStop := math.max(eStop, math.max(eEntry, eExt - trailAtr * atr))
+                    eStop := math.max(eStop, math.max(eEntry, eExt - trailAtr * (trailTightR > 0 and eExt - eEntry >= trailTightR * eRisk ? 0.7 : 1.0) * atr))
             else
                 eExt := math.min(eExt, low)
                 if trailOn and eEntry - eExt >= trailAct * eRisk
-                    eStop := math.min(eStop, math.min(eEntry, eExt + trailAtr * atr))
+                    eStop := math.min(eStop, math.min(eEntry, eExt + trailAtr * (trailTightR > 0 and eEntry - eExt >= trailTightR * eRisk ? 0.7 : 1.0) * atr))
             trailMoved := eStop != oldStop
     if side == 0 and inCalc
         if buySig
@@ -487,6 +502,7 @@ if barstate.isconfirmed
             eExt   := close
             eBar   := bar_index
             eTrig  := trigL
+            eGrd   := f_gi(scoreL)
             opened := true
         else if sellSig and allowShort
             side   := -1
@@ -498,6 +514,7 @@ if barstate.isconfirmed
             eExt   := close
             eBar   := bar_index
             eTrig  := trigS
+            eGrd   := f_gi(scoreS)
             opened := true
 
 // ═════════════ Cizimler
@@ -573,7 +590,7 @@ f_htfTxt(int v) =>
     v == 0 ? "- (grafikten küçük/eşit)" : (v > 0 ? "▲" : "▼")
 
 tblP = tblPos == "Sağ üst" ? position.top_right : tblPos == "Sağ alt" ? position.bottom_right : tblPos == "Sol üst" ? position.top_left : position.bottom_left
-var table tb = table.new(tblP, 2, 30, border_width=1, frame_color=color.new(cGry, 60), frame_width=1)
+var table tb = table.new(tblP, 2, 34, border_width=1, frame_color=color.new(cGry, 60), frame_width=1)
 
 if showTable and barstate.islast
     table.set_position(tb, tblP)
@@ -622,7 +639,14 @@ if showTable and barstate.islast
         f_cell(tb, 25, "Not", "Örneklem az (<30): sonuçlara güvenme", cWeak)
     f_cell(tb, 26, "Anlık alım gücü", str.tostring(scoreL) + " " + f_grade(scoreL), scoreL >= 60 ? cUp : scoreL >= 45 ? cWeak : cGry)
     f_cell(tb, 27, "Anlık satım gücü", str.tostring(scoreS) + " " + f_grade(scoreS), scoreS >= 60 ? cDn : scoreS >= 45 ? cWeak : cGry)
+    array<string> gNames = array.from("ZAYIF", "ORTA", "GÜÇLÜ", "ÇOK GÜÇLÜ")
+    for g = 0 to 3
+        int gn = array.get(gN, g)
+        f_cell(tb, 29 + g, "  Derece: " + array.get(gNames, g), gn > 0 ? str.tostring(gn) + " işlem  %" + str.tostring(100.0 * array.get(gW, g) / gn, "#") + "  " + str.tostring(array.get(gR, g) / gn, "#.00") + "R" : "-", gn > 0 ? (array.get(gR, g) > 0 ? cUp : cDn) : cGry)
     f_cell(tb, 28, "Takipli stop", side != 0 ? str.tostring(eStop, format.mintick) + (trailed ? "  (takipte)" : "  (ilk stop)") : "-", trailed ? color.orange : cGry)
+
+qtyL = distL > 0 ? accSize * riskPct / 100.0 / distL : na
+qtyS = distS > 0 ? accSize * riskPct / 100.0 / distS : na
 
 alertcondition(buySig or sellSig, "OBV Pro AL/SAT (genel)", "OBV Pro v2.2: yeni AL/SAT sinyali — {{ticker}} {{interval}}  (ayrıntı için alert() alarmını kullan)")
 
@@ -636,12 +660,12 @@ if useAlertFn and barstate.isconfirmed
         float stp = close - distL
         string tpTxt = useTP ? " hedef " + str.tostring(close + rrT * distL, format.mintick) : ""
         string trTxt = trailOn ? " takip: +" + str.tostring(trailAct, "#.#") + "R sonra " + str.tostring(trailAtr, "#.#") + "xATR" : ""
-        m := f_add(m, true, "ALIM YÖNLÜ — " + f_grade(scoreL) + " (" + str.tostring(scoreL) + "/100) — " + f_trigName(trigL) + " — bağlam " + str.tostring(ctx) + " — giriş " + str.tostring(close, format.mintick) + " stop " + str.tostring(stp, format.mintick) + tpTxt + trTxt)
+        m := f_add(m, true, "ALIM YÖNLÜ — " + f_grade(scoreL) + " (" + str.tostring(scoreL) + "/100) — " + f_trigName(trigL) + " — bağlam " + str.tostring(ctx) + " — giriş " + str.tostring(close, format.mintick) + " stop " + str.tostring(stp, format.mintick) + tpTxt + trTxt + " | büyüklük ≈ " + str.tostring(qtyL, "#.##") + " adet (risk %" + str.tostring(riskPct, "#.#") + ")")
     if sellSig
         float stp = close + distS
         string tpTxt = useTP ? " hedef " + str.tostring(close - rrT * distS, format.mintick) : ""
         string trTxt = trailOn ? " takip: +" + str.tostring(trailAct, "#.#") + "R sonra " + str.tostring(trailAtr, "#.#") + "xATR" : ""
-        m := f_add(m, true, "SATIŞ YÖNLÜ — " + f_grade(scoreS) + " (" + str.tostring(scoreS) + "/100) — " + f_trigName(trigS) + " — bağlam " + str.tostring(ctx) + " — giriş " + str.tostring(close, format.mintick) + " stop " + str.tostring(stp, format.mintick) + tpTxt + trTxt)
+        m := f_add(m, true, "SATIŞ YÖNLÜ — " + f_grade(scoreS) + " (" + str.tostring(scoreS) + "/100) — " + f_trigName(trigS) + " — bağlam " + str.tostring(ctx) + " — giriş " + str.tostring(close, format.mintick) + " stop " + str.tostring(stp, format.mintick) + tpTxt + trTxt + " | büyüklük ≈ " + str.tostring(qtyS, "#.##") + " adet (risk %" + str.tostring(riskPct, "#.#") + ")")
     m := f_add(m, buySig and not opened and side == 1, "açık LONG zaten var — güncel stop " + str.tostring(eStop, format.mintick))
     string sd = exitSide == 1 ? "LONG" : "SHORT"
     m := f_add(m, xTP, sd + " ÇIKIŞ: HEDEF vuruldu (" + str.tostring(exitR, "#.0#") + "R)")
