@@ -1,7 +1,7 @@
 //@version=6
 // 4 şart (Ichimoku + Ortalamalar + OBV + Sıkışma), 4 zaman dilimi (1s, 4s, G, H).
 // Her grafik zaman diliminde çalışır. Alarmda "Herhangi bir alert() çağrısı" seç.
-indicator("SKR 4 Şart v3 - Sinyalli", shorttitle="SKR-4 v3", overlay=true, max_labels_count=500)
+indicator("SKR 4 Şart v4 - Sıkışmalı", shorttitle="SKR-4 v4", overlay=true, max_labels_count=500)
 
 ozelAd   = input.string("SKR TAM ONAY", "Özel alarm adı")
 bilgiEsik= input.int(3, "Kaç şart olunca bilgi versin", minval=1, maxval=4, tooltip="4 = bilgi alarmı kapalı, yalnızca tam onay")
@@ -9,6 +9,8 @@ satAcik  = input.bool(true, "SAT yönünü de bildir")
 etiketBilgi = input.bool(true,  "Eşik sayıda şart olunca da mum altına yaz (ör. 3/4)", group="Grafik işaretleri")
 etiketUst   = input.bool(true,  "Üst zaman dilimi tam onayını da grafikte göster", group="Grafik işaretleri")
 tkAcik      = input.bool(true,  "Tenkan güçlü AL / SAT göster ve alarm ver", group="Grafik işaretleri")
+sqUyari  = input.bool(true, "Güçlü sinyalde üst zaman diliminde sıkışma varsa ayrı alarm", group="Sıkışma uyarısı")
+sqAdi    = input.string("SKR SIKIŞMA", "Sıkışma alarmının adı", group="Sıkışma uyarısı")
 maKisa   = input.int(50,  "Kısa ortalama", minval=1, group="Ortalamalar")
 maUzun   = input.int(200, "Uzun ortalama", minval=1, group="Ortalamalar")
 obvLen   = input.int(21,  "OBV ortalaması", minval=1, group="OBV")
@@ -186,3 +188,41 @@ if gucluSat
 
 alertcondition(gucluAl,  "Tenkan güçlü AL",  "{{ticker}}: Tenkan güçlü AL")
 alertcondition(gucluSat, "Tenkan güçlü SAT", "{{ticker}}: Tenkan güçlü SAT")
+
+// ---------- Güçlü sinyal + üst zaman diliminde sıkışma ----------
+// Açık grafikte Tenkan güçlü sinyal ya da 4/4 onay oluşurken, daha büyük dilimlerde sıkışma varsa ayrı uyarır.
+f_sq() =>
+    dev = bbMult * ta.stdev(close, sqLen)
+    rng = kcMult * ta.sma(ta.tr(true), sqLen)
+    sq  = math.sum(dev < rng ? 1 : 0, sqGeri) > 0
+    sq[1]
+
+// 8 ve 12 saat; 4 saat, günlük ve haftalık sıkışma yukarıda zaten okunuyor (b4, c4, d4)
+sq8  = request.security(syminfo.tickerid, "480", f_sq(), lookahead=barmerge.lookahead_on)
+sq12 = request.security(syminfo.tickerid, "720", f_sq(), lookahead=barmerge.lookahead_on)
+
+f_ekle(string liste, bool sq, string tf, string ad) =>
+    sq and timeframe.in_seconds(tf) > timeframe.in_seconds() ? liste + (liste == "" ? "" : ", ") + ad : liste
+
+string sqListe = ""
+sqListe := f_ekle(sqListe, b4,   "240", "4 saat")
+sqListe := f_ekle(sqListe, sq8,  "480", "8 saat")
+sqListe := f_ekle(sqListe, sq12, "720", "12 saat")
+sqListe := f_ekle(sqListe, c4,   "D",   "günlük")
+sqListe := f_ekle(sqListe, d4,   "W",   "haftalık")
+
+yeni4L = barstate.isconfirmed and gL == 4 and gL[1] < 4
+yeni4S = barstate.isconfirmed and gS == 4 and gS[1] < 4
+sqAl  = sqUyari and sqListe != "" and (gucluAl or yeni4L)
+sqSat = sqUyari and satAcik and sqListe != "" and (gucluSat or yeni4S)
+
+plotshape(sqAl,  "Sıkışmalı AL",  shape.diamond, location.belowbar, color.orange, text="SIKIŞMA AL",  textcolor=color.orange, size=size.small)
+plotshape(sqSat, "Sıkışmalı SAT", shape.diamond, location.abovebar, color.yellow, text="SIKIŞMA SAT", textcolor=color.yellow, size=size.small)
+
+if sqAl
+    alert("⚡ " + sqAdi + " AL ⚡ " + syminfo.ticker + " (" + timeframe.period + ") güçlü AL — sıkışma: " + sqListe + " — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+if sqSat
+    alert("⚡ " + sqAdi + " SAT ⚡ " + syminfo.ticker + " (" + timeframe.period + ") güçlü SAT — sıkışma: " + sqListe + " — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+alertcondition(sqAl,  "Sıkışmalı AL",  "{{ticker}}: güçlü AL + üst dilimde sıkışma")
+alertcondition(sqSat, "Sıkışmalı SAT", "{{ticker}}: güçlü SAT + üst dilimde sıkışma")
