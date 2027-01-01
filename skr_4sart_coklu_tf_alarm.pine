@@ -1,7 +1,8 @@
 //@version=6
 // 4 şart (Ichimoku + Ortalamalar + OBV + Sıkışma), 4 zaman dilimi (1s, 4s, G, H).
+// 1 SAATLİK grafiğe kur: tek alarm bütün zaman dilimlerini bildirir.
 // Her grafik zaman diliminde çalışır. Alarmda "Herhangi bir alert() çağrısı" seç.
-indicator("SKR 4 Şart v4 - Sıkışmalı", shorttitle="SKR-4 v4", overlay=true, max_labels_count=500)
+indicator("SKR 4 Şart v5 - Mum Durumu", shorttitle="SKR-4 v5", overlay=true, max_labels_count=500)
 
 ozelAd   = input.string("SKR TAM ONAY", "Özel alarm adı")
 bilgiEsik= input.int(3, "Kaç şart olunca bilgi versin", minval=1, maxval=4, tooltip="4 = bilgi alarmı kapalı, yalnızca tam onay")
@@ -11,6 +12,9 @@ etiketUst   = input.bool(true,  "Üst zaman dilimi tam onayını da grafikte gö
 tkAcik      = input.bool(true,  "Tenkan güçlü AL / SAT göster ve alarm ver", group="Grafik işaretleri")
 sqUyari  = input.bool(true, "Güçlü sinyalde üst zaman diliminde sıkışma varsa ayrı alarm", group="Sıkışma uyarısı")
 sqAdi    = input.string("SKR SIKIŞMA", "Sıkışma alarmının adı", group="Sıkışma uyarısı")
+canliAcik = input.bool(true, "Üst dilimde mum kapanmadan güçlü sinyali haber ver", group="Mum durumu ve stop")
+stopTip   = input.string("ATR", "Stop-loss yöntemi", options=["ATR", "Kijun"], group="Mum durumu ve stop")
+stopKat   = input.float(2.0, "ATR stop çarpanı", minval=0.5, step=0.5, group="Mum durumu ve stop")
 maKisa   = input.int(50,  "Kısa ortalama", minval=1, group="Ortalamalar")
 maUzun   = input.int(200, "Uzun ortalama", minval=1, group="Ortalamalar")
 obvLen   = input.int(21,  "OBV ortalaması", minval=1, group="OBV")
@@ -54,6 +58,33 @@ f_tf(string tf) =>
 [c1, c2, c3, c4, c5, c6, c7, c8, c9] = f_tf("D")
 [d1, d2, d3, d4, d5, d6, d7, d8, d9] = f_tf("W")
 
+f_stop(float c, float atrv, float kj, bool al) =>
+    stopTip == "Kijun" ? kj : al ? c - stopKat * atrv : c + stopKat * atrv
+
+f_fy(float x) => str.tostring(x, format.mintick)
+
+// Güçlü Tenkan sinyali + stop için gereken değerler (çalıştığı zaman diliminde)
+f_tk() =>
+    t   = mid(9)
+    k   = mid(26)
+    sa  = math.avg(t, k)
+    sb  = mid(52)
+    al  = ta.crossover(t, k) and close > math.max(sa[25], sb[25])
+    sat = ta.crossunder(t, k) and close < math.min(sa[25], sb[25])
+    [al, sat, close, ta.atr(14), k, time]
+
+f_tkKapali() =>
+    [al, sat, c, atrv, k, t] = f_tk()
+    [al[1], sat[1], c[1], atrv[1], k[1], t[1]]
+
+// Kapanmış mum: [1] + lookahead_on geleceği görmez
+[k1al, k1sat, k1c, k1atr, k1kj, k1t] = request.security(syminfo.tickerid, "60",  f_tkKapali(), lookahead=barmerge.lookahead_on)
+[k4al, k4sat, k4c, k4atr, k4kj, k4t] = request.security(syminfo.tickerid, "240", f_tkKapali(), lookahead=barmerge.lookahead_on)
+[k8al, k8sat, k8c, k8atr, k8kj, k8t] = request.security(syminfo.tickerid, "480", f_tkKapali(), lookahead=barmerge.lookahead_on)
+[k2al, k2sat, k2c, k2atr, k2kj, k2t] = request.security(syminfo.tickerid, "720", f_tkKapali(), lookahead=barmerge.lookahead_on)
+[kDal, kDsat, kDc, kDatr, kDkj, kDt] = request.security(syminfo.tickerid, "D",   f_tkKapali(), lookahead=barmerge.lookahead_on)
+[kWal, kWsat, kWc, kWatr, kWkj, kWt] = request.security(syminfo.tickerid, "W",   f_tkKapali(), lookahead=barmerge.lookahead_on)
+
 var table tb = table.new(position.top_right, 6, 5, border_width=1)
 isaret(bool al, bool sat) => al ? "▲" : satAcik and sat ? "▼" : "—"
 renk(bool al, bool sat)   => al ? color.green : satAcik and sat ? color.red : color.gray
@@ -62,7 +93,7 @@ hucre(int col, int row, string txt, color bg) =>
     table.cell(tb, col, row, txt, text_color=color.white, bgcolor=bg, text_size=size.small)
 
 // Bir zaman diliminin satırını yazar ve alarmlarını verir
-f_satir(int row, string ad, bool i, bool m, bool o, bool s, bool iS, bool mS, bool oS, float fiyat, int t) =>
+f_satir(int row, string ad, bool i, bool m, bool o, bool s, bool iS, bool mS, bool oS, float fiyat, int t, float atrv, float kj) =>
     int nL = (i ? 1 : 0) + (m ? 1 : 0) + (o ? 1 : 0) + (s ? 1 : 0)
     int nS = satAcik ? (iS ? 1 : 0) + (mS ? 1 : 0) + (oS ? 1 : 0) + (s ? 1 : 0) : 0
     // varip: canlı mumdaki güncellemeler arasında da hatırlanır, aynı alarm tekrar etmez
@@ -78,11 +109,11 @@ f_satir(int row, string ad, bool i, bool m, bool o, bool s, bool iS, bool mS, bo
         dl = "Ichimoku " + (i ? "✓" : "✗") + " | Ortalama " + (m ? "✓" : "✗") + " | OBV " + (o ? "✓" : "✗") + " | Sıkışma " + (s ? "✓" : "✗")
         ds = "Ichimoku " + (iS ? "✓" : "✗") + " | Ortalama " + (mS ? "✓" : "✗") + " | OBV " + (oS ? "✓" : "✗") + " | Sıkışma " + (s ? "✓" : "✗")
         if yeniL
-            alert("🚨 " + ozelAd + " AL 🚨 " + syminfo.ticker + " " + ad + " — 4/4 şart, fiyat " + fy, alert.freq_all)
+            alert("🚨 " + ozelAd + " AL 🚨 " + syminfo.ticker + " " + ad + " — MUM KAPANDI — 4/4 şart, fiyat " + fy + " — stop-loss " + f_fy(f_stop(fiyat, atrv, kj, true)), alert.freq_all)
         else if nL >= bilgiEsik and nL < 4 and oncekiL < bilgiEsik
             alert("Bilgi AL " + syminfo.ticker + " " + ad + " " + str.tostring(nL) + "/4 — " + dl + " — fiyat " + fy, alert.freq_all)
         if yeniS
-            alert("🚨 " + ozelAd + " SAT 🚨 " + syminfo.ticker + " " + ad + " — 4/4 şart, fiyat " + fy, alert.freq_all)
+            alert("🚨 " + ozelAd + " SAT 🚨 " + syminfo.ticker + " " + ad + " — MUM KAPANDI — 4/4 şart, fiyat " + fy + " — stop-loss " + f_fy(f_stop(fiyat, atrv, kj, false)), alert.freq_all)
         else if nS >= bilgiEsik and nS < 4 and oncekiS < bilgiEsik
             alert("Bilgi SAT " + syminfo.ticker + " " + ad + " " + str.tostring(nS) + "/4 — " + ds + " — fiyat " + fy, alert.freq_all)
         oncekiL := nL
@@ -97,10 +128,10 @@ f_satir(int row, string ad, bool i, bool m, bool o, bool s, bool iS, bool mS, bo
         hucre(5, row, nL == 4 ? ozelAd + " AL" : nS == 4 ? ozelAd + " SAT" : "AL " + str.tostring(nL) + "/4" + (satAcik ? "  SAT " + str.tostring(nS) + "/4" : ""), nL == 4 ? color.green : nS == 4 ? color.red : color.gray)
     [yeniL, yeniS]
 
-[l1, s1] = f_satir(1, "1 SAAT",   a1, a2, a3, a4, a5, a6, a7, a8, a9)
-[l2, s2] = f_satir(2, "4 SAAT",   b1, b2, b3, b4, b5, b6, b7, b8, b9)
-[l3, s3] = f_satir(3, "GÜNLÜK",   c1, c2, c3, c4, c5, c6, c7, c8, c9)
-[l4, s4] = f_satir(4, "HAFTALIK", d1, d2, d3, d4, d5, d6, d7, d8, d9)
+[l1, s1] = f_satir(1, "1 SAAT",   a1, a2, a3, a4, a5, a6, a7, a8, a9, k1atr, k1kj)
+[l2, s2] = f_satir(2, "4 SAAT",   b1, b2, b3, b4, b5, b6, b7, b8, b9, k4atr, k4kj)
+[l3, s3] = f_satir(3, "GÜNLÜK",   c1, c2, c3, c4, c5, c6, c7, c8, c9, kDatr, kDkj)
+[l4, s4] = f_satir(4, "HAFTALIK", d1, d2, d3, d4, d5, d6, d7, d8, d9, kWatr, kWkj)
 
 if barstate.islast
     hucre(0, 0, syminfo.ticker, color.black)
@@ -117,6 +148,7 @@ alertcondition(s1 or s2 or s3 or s4, "Tam onay SAT", "{{ticker}}: 4/4 şart SAT"
 // Açık olan grafiğin zaman diliminde, şartın gerçekleştiği mum KAPANINCA o mumun altına yazar.
 cTk  = mid(9)
 cKj  = mid(26)
+cAtr = ta.atr(14)
 cSa  = math.avg(cTk, cKj)
 cSb  = mid(52)
 cUst = math.max(cSa[25], cSb[25])
@@ -182,9 +214,9 @@ plotshape(gucluAl,  "Tenkan güçlü AL",  shape.triangleup,   location.belowbar
 plotshape(gucluSat, "Tenkan güçlü SAT", shape.triangledown, location.abovebar, color.red,  text="TK GÜÇLÜ SAT", textcolor=color.red,  size=size.small)
 
 if gucluAl
-    alert("▲ TENKAN GÜÇLÜ AL " + syminfo.ticker + " (" + timeframe.period + ") — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+    alert("▲ TENKAN GÜÇLÜ AL " + syminfo.ticker + " (" + timeframe.period + ") MUM KAPANDI — fiyat " + f_fy(close) + " — stop-loss " + f_fy(f_stop(close, cAtr, cKj, true)), alert.freq_once_per_bar_close)
 if gucluSat
-    alert("▼ TENKAN GÜÇLÜ SAT " + syminfo.ticker + " (" + timeframe.period + ") — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+    alert("▼ TENKAN GÜÇLÜ SAT " + syminfo.ticker + " (" + timeframe.period + ") MUM KAPANDI — fiyat " + f_fy(close) + " — stop-loss " + f_fy(f_stop(close, cAtr, cKj, false)), alert.freq_once_per_bar_close)
 
 alertcondition(gucluAl,  "Tenkan güçlü AL",  "{{ticker}}: Tenkan güçlü AL")
 alertcondition(gucluSat, "Tenkan güçlü SAT", "{{ticker}}: Tenkan güçlü SAT")
@@ -220,9 +252,46 @@ plotshape(sqAl,  "Sıkışmalı AL",  shape.diamond, location.belowbar, color.or
 plotshape(sqSat, "Sıkışmalı SAT", shape.diamond, location.abovebar, color.yellow, text="SIKIŞMA SAT", textcolor=color.yellow, size=size.small)
 
 if sqAl
-    alert("⚡ " + sqAdi + " AL ⚡ " + syminfo.ticker + " (" + timeframe.period + ") güçlü AL — sıkışma: " + sqListe + " — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+    alert("⚡ " + sqAdi + " AL ⚡ " + syminfo.ticker + " (" + timeframe.period + ") güçlü AL — sıkışma: " + sqListe + " — fiyat " + f_fy(close) + " — stop-loss " + f_fy(f_stop(close, cAtr, cKj, true)), alert.freq_once_per_bar_close)
 if sqSat
-    alert("⚡ " + sqAdi + " SAT ⚡ " + syminfo.ticker + " (" + timeframe.period + ") güçlü SAT — sıkışma: " + sqListe + " — fiyat " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+    alert("⚡ " + sqAdi + " SAT ⚡ " + syminfo.ticker + " (" + timeframe.period + ") güçlü SAT — sıkışma: " + sqListe + " — fiyat " + f_fy(close) + " — stop-loss " + f_fy(f_stop(close, cAtr, cKj, false)), alert.freq_once_per_bar_close)
 
 alertcondition(sqAl,  "Sıkışmalı AL",  "{{ticker}}: güçlü AL + üst dilimde sıkışma")
 alertcondition(sqSat, "Sıkışmalı SAT", "{{ticker}}: güçlü SAT + üst dilimde sıkışma")
+
+// ---------- Üst zaman dilimleri: Tenkan güçlü sinyal, mum durumu ve stop ----------
+// Canlı (kapanmamış) mum değerleri: yalnızca canlı uyarıda kullanılır
+[c4al, c4sat, c4c, c4atr, c4kj, c4t] = request.security(syminfo.tickerid, "240", f_tk())
+[c8al, c8sat, c8c, c8atr, c8kj, c8t] = request.security(syminfo.tickerid, "480", f_tk())
+[c2al, c2sat, c2c, c2atr, c2kj, c2t] = request.security(syminfo.tickerid, "720", f_tk())
+[cDal, cDsat, cDc, cDatr, cDkj, cDt] = request.security(syminfo.tickerid, "D",   f_tk())
+[cWal, cWsat, cWc, cWatr, cWkj, cWt] = request.security(syminfo.tickerid, "W",   f_tk())
+
+// Bir yön (al/sat) için: kapanmadan haber ver, kapanınca onayla ya da iptal et
+f_yon(bool al, string tf, string ad, bool canli, float cc, float catr, float ckj, int ct, bool kapali, float kc, float katr, float kkj, int kt) =>
+    varip int canliT = na   // canlı uyarısı verilen mumun zamanı
+    varip int sonK   = na   // işlenen son kapanmış mum
+    string yon = al ? "GÜÇLÜ AL" : "GÜÇLÜ SAT"
+    string ok  = al ? "▲ " : "▼ "
+    if tkAcik and timeframe.in_seconds(tf) > timeframe.in_seconds() and (al or satAcik)
+        if not na(kt) and (na(sonK) or kt > sonK)
+            if barstate.isrealtime
+                if kapali
+                    alert(ok + ad + " " + yon + " " + syminfo.ticker + " — MUM KAPANDI, onaylandı — fiyat " + f_fy(kc) + " — stop-loss " + f_fy(f_stop(kc, katr, kkj, al)), alert.freq_all)
+                else if not na(canliT) and canliT == kt
+                    alert("✖ " + ad + " " + yon + " İPTAL " + syminfo.ticker + " — mum kapandı, sinyal oluşmadı", alert.freq_all)
+            sonK := kt
+        if canliAcik and barstate.isrealtime and canli and (na(canliT) or canliT != ct)
+            alert("⏳ " + ad + " " + yon + " " + syminfo.ticker + " — MUM KAPANMADI — fiyat " + f_fy(cc) + " — stop-loss " + f_fy(f_stop(cc, catr, ckj, al)) + (sqListe != "" ? " — sıkışma: " + sqListe : ""), alert.freq_all)
+            canliT := ct
+
+f_yon(true,  "240", "4 SAATLİK",  c4al,  c4c, c4atr, c4kj, c4t, k4al,  k4c, k4atr, k4kj, k4t)
+f_yon(false, "240", "4 SAATLİK",  c4sat, c4c, c4atr, c4kj, c4t, k4sat, k4c, k4atr, k4kj, k4t)
+f_yon(true,  "480", "8 SAATLİK",  c8al,  c8c, c8atr, c8kj, c8t, k8al,  k8c, k8atr, k8kj, k8t)
+f_yon(false, "480", "8 SAATLİK",  c8sat, c8c, c8atr, c8kj, c8t, k8sat, k8c, k8atr, k8kj, k8t)
+f_yon(true,  "720", "12 SAATLİK", c2al,  c2c, c2atr, c2kj, c2t, k2al,  k2c, k2atr, k2kj, k2t)
+f_yon(false, "720", "12 SAATLİK", c2sat, c2c, c2atr, c2kj, c2t, k2sat, k2c, k2atr, k2kj, k2t)
+f_yon(true,  "D",   "GÜNLÜK",     cDal,  cDc, cDatr, cDkj, cDt, kDal,  kDc, kDatr, kDkj, kDt)
+f_yon(false, "D",   "GÜNLÜK",     cDsat, cDc, cDatr, cDkj, cDt, kDsat, kDc, kDatr, kDkj, kDt)
+f_yon(true,  "W",   "HAFTALIK",   cWal,  cWc, cWatr, cWkj, cWt, kWal,  kWc, kWatr, kWkj, kWt)
+f_yon(false, "W",   "HAFTALIK",   cWsat, cWc, cWatr, cWkj, cWt, kWsat, kWc, kWatr, kWkj, kWt)
